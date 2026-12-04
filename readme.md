@@ -1,13 +1,13 @@
-# CHIP-2026-02: Quantum-Resistant Bitcoin Cash (A Challenge-Based Transition Protocol)
+# CHIP-2026-12: Quantum-Resistant Bitcoin Cash (A Challenge-Based Transition Protocol)
 
-        Title: CHIP-2026-02: Quantum-Resistant Bitcoin Cash (A Challenge-Based Transition Protocol)
+        Title: CHIP-2026-12: Quantum-Resistant Bitcoin Cash (A Challenge-Based Transition Protocol)
         First Submission Date: 2026-12-04
         Owner: bitcoincashautist
         Type: Technical
         Layer: Consensus
         Version: 0.1
         Status: Draft
-        Last Edit Date: 2026-12-02
+        Last Edit Date: 2026-12-04
         Dependencies: CHIP-2026-06 (Post-Quantum and Hybrid Signatures)
 
 ## Summary
