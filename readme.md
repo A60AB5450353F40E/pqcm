@@ -9,6 +9,8 @@
         Status: Draft
         Dependencies: CHIP-2026-06: Post-Quantum and Hybrid Signatures
 
+((link to discussion))[https://bitcoincashresearch.org/t/chip-2026-12-post-quantum-key-migration-pqkm-for-bitcoin-cash-bch/2732]
+
 ## Summary
 
 This proposal specifies a consensus-level key revocation and migration protocol enabling Bitcoin Cash (BCH) users to securely transition funds and contracts from compromised signature schemes (primarily standalone secp256k1 ECDSA/Schnorr after the emergence of a Cryptographically Relevant Quantum Computer, or CRQC) to post-quantum (PQ) or newer signature schemes defined under CHIP-2026-06.
