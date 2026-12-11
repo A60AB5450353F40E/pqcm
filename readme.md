@@ -1,4 +1,6 @@
-        Title: Quantum-Resistant Bitcoin Cash: A Challenge-Based Transition Protocol
+# CHIP-2026-12: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)
+
+        Title: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)
         Identifier: CHIP-2026-12
         Type: Standards
         Layer: Consensus
