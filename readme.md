@@ -420,6 +420,7 @@ CHIP-2026-12 and CHIP-2025-01 are complementary rather than mutually exclusive:
     - Refactored the protocol from contract/CashTokens plumbing into a pure consensus key-migration layer (`OP_CRYPTOCOMMIT`, prunable `0`-satoshi `OP_CRYPTOMIGRATE`, and `migrations_db` with `rev*.dat` reorg undo) using canonical `(commit_height, commit_txid, commit_vout)` strict-ratchet ordering and native block-height challenge windows evaluated at spend time.
     - Eliminated the Path A / Path B split, CashTokens NFTs, TXID unpacking, `1-in-2-out` pre-commit shape restrictions, and challenge bonds; all script types (P2PK, P2PKH, multisig, covenants, and `OP_CHECKDATASIG` oracles) now share one uniform `OP_*SIG` lookup rule.
     - Introduced a generalized Merkle-root transaction extension format (`non_witness_root` + `witness_root` under a single `TXID` whose first leaf equals the legacy TXID), retaining valid legacy signatures in `scriptSig`, placing public-key update chains in `NW_migrations`, and placing per-invocation `(old_pk_hash, digest)` CHIP-2026-06 PQ signatures in `W_pq_sigs` (triggered only when a deprecated `OP_*SIG` evaluates `TRUE`).
+    - Changed title to "Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)."
 - **v0.2 – 2026-12-04**
     - Unified migration targets onto 32-byte P2SH32 (`target_p2sh32_hash`), adding Script SPHINCS+ P2SH32 and Quantumroot vault support, multi-commitment target hedging, and CHIP-2026-06 v0.2 hybrid-key compatibility.
 - **v0.1 – 2026-12-04**
