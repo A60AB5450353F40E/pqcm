@@ -9,7 +9,7 @@
         Status: Draft
         Dependencies: CHIP-2026-06: Post-Quantum and Hybrid Signatures
 
-((link to discussion))[https://bitcoincashresearch.org/t/chip-2026-12-post-quantum-key-migration-pqkm-for-bitcoin-cash-bch/2732]
+[(link to discussion)](https://bitcoincashresearch.org/t/chip-2026-12-post-quantum-key-migration-pqkm-for-bitcoin-cash-bch/2732)
 
 ## Summary
 
