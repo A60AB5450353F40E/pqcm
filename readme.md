@@ -1,13 +1,13 @@
 # CHIP-2026-12: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)
 
-        Title: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)
-        Identifier: CHIP-2026-12
-        Type: Standards
-        Layer: Consensus
+        Title: CHIP-2026-12: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)
+        First Submission Date: 2026-12-04
+        Owners: bitcoincashautist (ac-A60AB5450353F40E)
+        Type: Technical
+        Layers: Consensus
+        Version: 0.3
         Status: Draft
-        Maintainer: bitcoincashautist
-        Initial Publication Date: 2026-12-04
-        Dependencies: CHIP-2024-12 (Pay to Script), CHIP-2026-06 (Post-Quantum and Hybrid Signatures)
+        Dependencies: CHIP-2026-06: Post-Quantum and Hybrid Signatures
 
 ## Summary
 
@@ -119,7 +119,6 @@ For offline and legacy hardware wallet compatibility, implementations MAY option
 
 **Pre-Commitment Output Rules:** Any transaction may create one or more pre-commitment outputs at any output index. A valid pre-commitment UTXO MUST carry:
 
-- Value greater than or equal to dust (`>= 546` satoshis),
 - **No CashTokens** (`token_data == none`), and
 - The exact 34-byte bare P2S locking bytecode:
 
@@ -127,13 +126,13 @@ For offline and legacy hardware wallet compatibility, implementations MAY option
 0x20 <32-byte C> OP_CRYPTOCOMMIT
 ```
 
-No restrictions are imposed on the pre-commitment transaction's input count, output count, or other outputs. Because every commitment is independent and unlinkable, holders MAY anchor multiple pre-commitments for the same `old_pk` targeting different future schemes over time and later reveal whichever target they prefer.
+Standardness/relay policy requires normal dust value (`>= 546` satoshis), while consensus permits any `value >= 0`. No restrictions are imposed on the pre-commitment transaction's input count, output count, or other outputs. Because every commitment is independent and unlinkable, holders MAY anchor multiple pre-commitments for the same `old_pk` targeting different future schemes over time and later reveal whichever target they prefer.
 
 ### 3. Consensus Key-Migration Database (`migrations_db`)
 
 Upon protocol activation, full nodes maintain a lightweight consensus key-value index `migrations_db` alongside the UTXO set (`chainstate`), with matching block undo records stored in `rev*.dat` so chain reorganizations deterministically revert any insertions or overwrites.
 
-Each record in `migrations_db` is fixed-width (116 bytes total: 32-byte key + 84-byte value):
+Each record in `migrations_db` is fixed-width (112 bytes total: 32-byte key + 80-byte value):
 
 | Field | Size | Encoding / Description |
 | --- | --- | --- |
@@ -145,9 +144,7 @@ Each record in `migrations_db` is fixed-width (116 bytes total: 32-byte key + 84
 | first_reveal_height | 4 bytes | uint32 LE, block height of the initial reveal for SHA256(old_pk) |
 | last_reveal_height | 4 bytes | uint32 LE, block height of the most recent reveal/overwrite |
 
-#### Canonical Commitment Ordering (Strict Ratchet)
-
-Given two commitments $A$ and $B$ for the same `SHA256(old_pk)`, $A$ is **strictly older** than $B$ ($A \prec B$) if and only if:
+**Canonical Commitment Ordering (Strict Ratchet):** Given two commitments $A$ and $B$ for the same `SHA256(old_pk)`, $A$ is **strictly older** than $B$ ($A \prec B$) if and only if:
 
 $$
 (A.\text{commit\_height},\ A.\text{commit\_txid},\ A.\text{commit\_vout}) <_{\text{lex}} (B.\text{commit\_height},\ B.\text{commit\_txid},\ B.\text{commit\_vout})
@@ -160,7 +157,7 @@ comparing `commit_height` ascending, then `commit_txid` as an unsigned 256-bit i
 After protocol activation, spending an `OP_CRYPTOCOMMIT` UTXO at input index `i` (with prevout `(commit_txid, commit_vout)` and UTXO birth height `commit_height = inputs[i].utxo.nHeight`) is valid if and only if all of the following hold:
 
 1. **Maturity Check (Reorg Safety):** The pre-commitment UTXO MUST have at least `MATURITY_FLOOR = 100` confirmations (`current_block_height - commit_height >= 100`), matching Bitcoin Cash coinbase maturity rules.
-2. **Preimage Verification:** The unlocking script pushes `(old_pk, secret, new_pk_hash, sigma)` (with `secret.length == 32` and `new_pk_hash.length == 32`). Recomputing $m$ and $C$ MUST match the 32-byte `C` committed in `OP_CRYPTOCOMMIT`.
+2. **Preimage Verification and Stack Discipline:** The unlocking script pushes `(old_pk, secret, new_pk_hash, sigma)` (with `secret.length == 32` and `new_pk_hash.length == 32`), followed by the locking script pushing `C` and executing `OP_CRYPTOCOMMIT` (stack top-to-bottom: `[C, sigma, new_pk_hash, secret, old_pk]`). `OP_CRYPTOCOMMIT` pops all 5 items, recomputes $m$ and $C$, verifies `C == committed_C`, and pushes `TRUE` (`0x01`) upon success so `CLEANSTACK` is satisfied.
 3. **Signature Verification:** `sigma` MUST verify over digest $m$ under `old_pk` using the scheme's verification rules (accepting both ECDSA and Schnorr for legacy secp256k1 keys, or the corresponding CHIP-2026-06 verifier for remigrations).
 4. **Matching Prunable Output Enforcement (Anti-Front-Running):** The transaction MUST contain an output at the matching index `outputs[i]` with:
     - `value == 0` satoshis (the spent commitment dust contributes to transaction fees),
@@ -171,7 +168,7 @@ After protocol activation, spending an `OP_CRYPTOCOMMIT` UTXO at input index `i`
 0x20 <32-byte SHA256(old_pk)> 0x20 <32-byte new_pk_hash> OP_CRYPTOMIGRATE
 ```
 
-    (Because `outputs[i]` is explicitly indexed by `SHA256(old_pk)` and `new_pk_hash` in the block stream, wallets, explorers, and watchtowers can trivially detect reveal alarms for any monitored key.)
+    Because `outputs[i]` is explicitly indexed by `SHA256(old_pk)` and `new_pk_hash` in the block stream, wallets, explorers, and watchtowers can trivially detect reveal alarms for any monitored key.
 5. **Strict Ratchet Update to `migrations_db`:**
     - If `SHA256(old_pk)` is **not** present in `migrations_db`: insert the record with `first_reveal_height = last_reveal_height = current_block_height`.
     - If `SHA256(old_pk)` **is** present as existing record $E$: the reveal transaction is **consensus-invalid** unless `(commit_height, commit_txid, commit_vout) < (E.commit_height, E.commit_txid, E.commit_vout)`. If strictly older, overwrite `new_pk_hash`, `commit_height`, `commit_txid`, `commit_vout`, preserve `first_reveal_height`, and set `last_reveal_height = current_block_height`.
@@ -189,60 +186,70 @@ $$
 H_{\text{spend}} \ge M.\text{last\_reveal\_height} + W_{\text{reset}}
 $$
 
-where $W_{\text{reset}} = 4320$ blocks (~1 month) guarantees at least one full month of reaction time after any contention overwrite without allowing stackable window extensions, and $W(\text{utxo\_height})$ scales with the target UTXO's creation height to establish a first-in-last-out (FILO) throttle against fast-clock quantum harvesting:
+where $W_{\text{reset}}$ (e.g., `4320`–`26280` blocks, ~1–6 months) guarantees reaction time after any contention overwrite without allowing stackable window extensions, and $W(\text{utxo\_height})$ scales with the target UTXO's creation height to establish a first-in-last-out (FILO) throttle against fast-clock quantum harvesting:
 
-| Target UTXO Age Class | Creation Height Range | Initial Window W(utxo_height) | Rationale |
+| Target UTXO Age Class | Creation Height Range | Suggested Initial Window W(utxo_height) | Rationale |
 | --- | --- | --- | --- |
-| Ancient (2009-2012) | utxo_height <= 214000 | 52560 blocks (~12 months) | Deep cold storage or inheritance recovery |
-| Dormant (>2 years old at activation) | 214000 < utxo_height <= H_act - 105120 | 26280 blocks (~6 months) | Inactive holders need extended reaction time |
+| Ancient (2009-2012) | utxo_height <= 214000 | 105120-157680 blocks (~24-36 months) | Deep cold storage or inheritance recovery |
+| Dormant (>2 years old at activation) | 214000 < utxo_height <= H_act - 105120 | 52560 blocks (~12 months) | Inactive holders need substantial reaction time |
 | Recently active | utxo_height > H_act - 105120 | 12960 blocks (~3 months) | Active holders monitor alerts promptly |
 
-Exact height thresholds and window constants are configurable prior to consensus lock-in.
+Exact height thresholds and window constants (including `W_reset`) are configurable prior to consensus lock-in. Note that timelocked UTXOs (`CLTV`/`CSV`) remain protected for their entire remaining timelock duration because an owner can overwrite `migrations_db` at any time before the timelock expires.
 
-### 6. Generalized Merkle-Root Transaction Extension Format
+### 6. Generalized Merkle-Root Transaction Extension Format (`nVersion = 5`)
 
-To carry key-migration chains and large post-quantum signatures without breaking legacy introspection (`OP_TXINPUTCOUNT`, `OP_OUTPUTBYTECODE`, `OP_SIZE` on `scriptSig`, etc.) or single-transaction validation locality, this CHIP defines a generalized transaction extension format (activated via transaction version `nVersion = 3`, or integrated with `txv5`):
+Because historical transactions with `nVersion = 3` and `nVersion = 4` exist on-chain prior to BCH's `1 <= nVersion <= 2` consensus enforcement, this CHIP uses `nVersion = 5` (4-byte little-endian `0x05000000`)—the first historically unused transaction version—to activate a generalized transaction extension format.
+
+An `nVersion = 5` transaction serializes the standard legacy body verbatim followed by typed non-witness and witness extension leaves:
 
 ```text
-[Legacy Body: nVersion | vin | vout | nLockTime]
-[Extension Flag: 0x01]
+[Legacy Body: nVersion (5) | vin | vout | nLockTime]
 [Non-Witness Leaf Count: varint M]
 [Non-Witness Leaves: NW_1 .. NW_M]   // each encoded as: type (1B) || payload (varbytes)
 [Witness Leaf Count: varint K]
 [Witness Leaves: W_1 .. W_K]         // each encoded as: type (1B) || payload (varbytes)
 ```
 
-#### Unified Merkle-Root `TXID`
+To eliminate dual encodings, an `nVersion = 5` transaction with `M == 0 && K == 0` is consensus-invalid (extensionless transactions MUST continue using `nVersion = 1` or `2`).
 
-Let $L_0 = \text{HASH256}(\text{Legacy Body})$ be the exact legacy transaction hash. Define:
-
-$$
-\text{non\_witness\_root} = \text{MerkleRoot}\big(L_0,\ \text{HASH256}(\text{NW}_1),\ \dots,\ \text{HASH256}(\text{NW}_M)\big)
-$$
+**Domain-Separated Merkle-Root `TXID`:** Let $L_0 = \text{HASH256}(\text{Legacy Body})$ be the exact legacy transaction hash. For any extension leaf $X$, define its domain-separated leaf hash as:
 
 $$
-\text{witness\_root} = \text{MerkleRoot}\big(\text{HASH256}(\text{W}_1),\ \dots,\ \text{HASH256}(\text{W}_K)\big)
+H_{\text{leaf}}(X) = \text{HASH256}(\text{0x00} \parallel X)
+$$
+
+Define $\text{MerkleRoot}_{01}(h_1, \dots, h_n)$ over an ordered list of 32-byte hashes as:
+
+- If $n = 0$: return $0^{32}$ (32 zero bytes).
+- If $n = 1$: return $h_1$.
+- If $n > 1$: pair adjacent nodes left-to-right; if the level has an odd count, pad the final pair with $0^{32}$ (never duplicating the trailing node, eliminating CVE-2012-2459-class ambiguities); hash each pair as $\text{HASH256}(\text{0x01} \parallel \text{left} \parallel \text{right})$; repeat until one 32-byte root remains.
+
+Then compute:
+
+$$
+\text{appendix\_nw\_root} = \text{MerkleRoot}_{01}\big(H_{\text{leaf}}(\text{NW}_1),\ \dots,\ H_{\text{leaf}}(\text{NW}_M)\big)
 $$
 
 $$
-\text{TXID} = \begin{cases}
-\text{non\_witness\_root} & \text{if } K = 0 \\
-\text{HASH256}(\text{non\_witness\_root} \parallel \text{witness\_root}) & \text{if } K > 0
-\end{cases}
+\text{non\_witness\_root} = \text{HASH256}(\text{0x01} \parallel L_0 \parallel \text{appendix\_nw\_root})
 $$
 
-(using standard Bitcoin double-SHA256 binary Merkle tree construction).
+$$
+\text{witness\_root} = \text{MerkleRoot}_{01}\big(H_{\text{leaf}}(W_1),\ \dots,\ H_{\text{leaf}}(W_K)\big)
+$$
+
+$$
+\text{TXID} = \text{HASH256}(\text{0x02} \parallel \text{non\_witness\_root} \parallel \text{witness\_root})
+$$
 
 Key properties:
 
-- When $M = 0$ and $K = 0$ (no extension flag), the format and `TXID` are byte-for-byte identical to legacy transactions.
-- A single `TXID` commits to the entire transaction including all attachments, while the leftmost leaf hash $L_0$ always equals the legacy body hash for independent SPV verification.
-- Signatures commit to `non_witness_root` (preventing third-party malleation of any non-witness appendix) while keeping large PQ signatures segregated in witness leaves with zero circularity.
-- General transaction and witness size limits are raised to accommodate multi-signature post-quantum witness payloads (e.g., $m$-of-$n$ FIPS 205 SPHINCS+ multisigs exceeding 10 kB).
+- **Zero structural collisions:** Distinct domain prefixes (`0x00` leaves, `0x01` internal nodes, `0x02` top root) and fixed `non_witness_root`/`witness_root` slots guarantee no collision between `(M=1, K=0)` and `(M=0, K=1)` or between leaves and internal nodes.
+- **Constant-size $O(1)$ SPV proof for legacy body:** $L_0$ is always at fixed depth 2 below `TXID` (verified using just `appendix_nw_root` and `witness_root`), regardless of $M$ or $K$.
+- **Clean sighash separation:** `appendix_nw_root` commits to all non-witness appendices *without* including `L_0` (`scriptSig`), allowing PQ signatures to authenticate non-witness appendices while preserving 1-round multi-party signing and partial sighash modes.
+- **Raised witness limits:** General transaction and witness size limits are raised on `nVersion = 5` transactions to accommodate large post-quantum multi-signature witness payloads (e.g., $m$-of-$n$ FIPS 205 SPHINCS+ multisigs exceeding 10 kB).
 
-#### Defined Appendix Leaf Types
-
-This CHIP defines two initial leaf types (with remaining type bytes reserved for future protocol extensions):
+**Defined Appendix Leaf Types:** This CHIP defines two initial leaf types (remaining type bytes are reserved for future extensions):
 
 1. **Non-Witness Leaf `type = 0x01` (`NW_migrations`):** Contains a list of public-key migration chains:
 
@@ -266,15 +273,18 @@ for each entry:
     pq_sig (varbytes)         // CHIP-2026-06 signature by terminal pk_{hop_count}
 ```
 
+**Consensus Anti-Malleation Rules (Uniqueness and Mandatory Consumption):**
+
+- Leaf types MUST NOT repeat within `NW_1 .. NW_M` or within `W_1 .. W_K`, and every leaf type present MUST be recognized by consensus.
+- Every chain in `NW_migrations` MUST have a unique `pk_0` and MUST be referenced by at least one `TRUE` deprecated `OP_*SIG` evaluation.
+- Every entry in `W_pq_sigs` MUST have a unique `(old_pk_hash, target_digest)` pair and MUST be referenced by at least one `TRUE` deprecated `OP_*SIG` evaluation.
+- No third party can append unreferenced chains, duplicate witness entries, or unknown leaves to mutate `TXID`.
+
 ### 7. Deprecated `OP_*SIG` Verification Rules
 
-#### Scope of Deprecation (CHIP-2026-06 v0.2 Hybrid Compatibility)
+**Scope of Deprecation (CHIP-2026-06 v0.2 Hybrid Compatibility):** When consensus marks a signature scheme `S` (initially secp256k1 ECDSA/Schnorr) as **deprecated**, restrictions apply strictly to **standalone** public keys of scheme `S`. Under CHIP-2026-06 v0.2, compound hybrid keys (such as `secp256k1 + SLH-DSA / SPHINCS+`) enforce AND semantics and remain fully quantum-secure while their PQ leg is active; accordingly, hybrid keys with an active PQ leg are **not** restricted by standalone `secp256k1` deprecation.
 
-When consensus marks a signature scheme `S` (initially secp256k1 ECDSA/Schnorr) as **deprecated**, restrictions apply strictly to **standalone** public keys of scheme `S`. Under CHIP-2026-06 v0.2, compound hybrid keys (such as `secp256k1 + SLH-DSA / SPHINCS+`) enforce AND semantics and remain fully quantum-secure while their PQ leg is active; accordingly, hybrid keys with an active PQ leg are **not** restricted by standalone `secp256k1` deprecation.
-
-#### Uniform Execution Rule Across All Script Types
-
-Legacy script execution runs identically to today across P2PK, P2PKH, bare multisig, P2S, and P2SH inputs:
+**Uniform Execution Rule Across All Script Types:** Legacy script execution runs identically to today across P2PK, P2PKH, bare multisig, P2S, and P2SH inputs:
 
 - A valid legacy signature MUST still be provided in `scriptSig` (preserving legacy script semantics, stack layout, `OP_SIZE` checks, and all covenant introspection invariants).
 - Legacy introspection opcodes inspect only the Legacy Body (`vin`, `vout`) and remain oblivious to extension leaves.
@@ -288,16 +298,20 @@ Legacy script execution runs identically to today across P2PK, P2PKH, bare multi
         - `current_block_height >= M_j.last_reveal_height + W_reset`
     - Verify that the terminal key `new_pk = pk_{hop_count}` belongs to an **active, non-deprecated CHIP-2026-06 scheme** (including hybrid keys with an active PQ leg).
 2. **Per-Invocation PQ Witness Verification (`W_pq_sigs`):** Compute `target_digest` for this exact opcode invocation and verify a matching entry `(SHA256(old_pk), target_digest, pq_sig)` in `W_pq_sigs` using CHIP-2026-06 verification under `new_pk`:
-    - **For `OP_CHECKSIG` / `OP_CHECKMULTISIG`:** Let `legacy_sighash` be the exact 32-byte sighash digest already computed for this legacy signature check (capturing the exact input outpoint, `scriptCode` / `OP_CODESEPARATOR`, value, `nSequence`, and `sighash_type`). Compute:
+    - **For `OP_CHECKSIG` / `OP_CHECKMULTISIG`:** Let `legacy_sighash` be the exact 32-byte sighash digest already computed for this legacy signature check (capturing the exact input outpoint, `scriptCode` / `OP_CODESEPARATOR`, value, `nSequence`, and `sighash_type`, without `scriptSig`), and let `nw_commitment` be:
+        - `HASH256(chain_bytes)` (the serialized bytes of this key's own chain in `NW_migrations`) if `SIGHASH_ANYONECANPAY` (`0x80`) is set on the legacy signature, allowing aggregators to combine multiple `ANYONECANPAY` contributors' chains into `NW_migrations` without invalidating signatures;
+        - `appendix_nw_root` otherwise, binding the signature to every non-witness extension leaf in the transaction while still excluding `L_0` (`scriptSig`) so multi-party transactions (such as CashFusion or atomic swaps) remain signable in 1 round.
+
+      Compute:
 
 $$
-\text{pq\_sighash} = \text{SHA256}(\text{"BCH-PQ-SIGHASH-v1"} \parallel \text{legacy\_sighash} \parallel \text{non\_witness\_root})
+\text{pq\_sighash} = \text{SHA256}(\text{"BCH-PQ-SIGHASH-v1"} \parallel \text{legacy\_sighash} \parallel \text{nw\_commitment})
 $$
 
-      Look up `(SHA256(old_pk), pq_sighash)` in `W_pq_sigs` and verify `pq_sig` against `pq_sighash` under `new_pk`. Because each distinct `(old_pk, pq_sighash)` pair has its own witness entry, multiple `OP_CHECKSIG` invocations of the same key across different inputs, `OP_CODESEPARATOR` positions, or sighash flags are all individually authenticated and bound to `non_witness_root`.
-    - **For `OP_CHECKDATASIG`:** Let `msg` be the exact message bytes passed to `OP_CHECKDATASIG` in Script, and set `target_digest = SHA256(msg)`. Look up `(SHA256(old_pk), SHA256(msg))` in `W_pq_sigs` and verify `pq_sig` over `msg` under `new_pk` using CHIP-2026-06 `OP_CHECKDATASIG` rules. (Omitting `non_witness_root` from `OP_CHECKDATASIG` ensures off-chain migrated oracles can continue signing transaction-independent attestations.)
+      Look up `(SHA256(old_pk), pq_sighash)` in `W_pq_sigs` and verify `pq_sig` against `pq_sighash` under `new_pk`. Because each distinct `(old_pk, pq_sighash)` pair has its own witness entry, multiple `OP_CHECKSIG` invocations of the same key across different inputs, `OP_CODESEPARATOR` positions, or sighash flags are all individually authenticated.
+    - **For `OP_CHECKDATASIG`:** Let `msg` be the exact message bytes passed to `OP_CHECKDATASIG` in Script, and set `target_digest = SHA256(msg)`. Look up `(SHA256(old_pk), SHA256(msg))` in `W_pq_sigs` and verify `pq_sig` over `msg` under `new_pk` using CHIP-2026-06 `OP_CHECKDATASIG` rules. (Omitting `appendix_nw_root` from `OP_CHECKDATASIG` ensures off-chain migrated oracles can continue signing transaction-independent attestations.)
 
-#### Multisig and Multi-Hop Remigration
+**Multisig and Multi-Hop Remigration:**
 
 - **Uncoordinated $m$-of-$n$ multisig:** Each signer commits and reveals independently for their own `old_pk`. At spend time, whichever $m$ signers participate include their $m$ migration chains in `NW_migrations` and their $m$ PQ signatures in `W_pq_sigs`. Lost keys among the remaining $n - m$ signers never block migration, and raising witness limits removes the 10,000-byte `scriptSig` barrier for large PQ multisigs.
 - **Arbitrary future remigrations:** If a migrated CHIP-2026-06 scheme `pk_1` is later broken and deprecated, the owner reveals an aged `pk_1 -> pk_2` commitment into `migrations_db` and supplies the 2-hop chain `(pk_0 -> pk_1 -> pk_2)` in `NW_migrations` with a single `pk_2` signature in `W_pq_sigs` (up to `MAX_MIGRATION_HOPS = 8`).
@@ -314,15 +328,15 @@ Once a CRQC exists:
 
 - **Unexposed P2PKH:** The public key remains hidden behind `HASH160` until spend time. An honest owner with an aged commitment wins immediately; even an uncommitted owner can commit, wait 100 blocks, and reveal after Q-day because attackers cannot target an unknown public key.
 - **Exposed keys with pre-quantum commitments:** Any post-quantum commitment generated by a QCA necessarily has a strictly greater `commit_height` than the owner's pre-quantum commitment. Under canonical `(commit_height, commit_txid, commit_vout)` ordering:
-    - Even if a QCA reveals their post-quantum commitment first, the honest owner simply executes their Reveal transaction at any point during the 3–12 month window and **atomically overwrites `migrations_db[H(old_pk)]`** with their strictly older commitment.
+    - Even if a QCA reveals their post-quantum commitment first, the honest owner simply executes their Reveal transaction at any point during the challenge window and **atomically overwrites `migrations_db[H(old_pk)]`** with their strictly older commitment.
     - Even if an owner sleeps past a QCA's initial window and loses one UTXO, revealing their older commitment upon waking immediately overwrites `migrations_db` and protects all remaining UTXOs, timelocked funds, and covenants under that key.
-- **Deterrence through uncertainty:** Because all `OP_CRYPTOCOMMIT` outputs are publicly visible in count yet cryptographically unlinkable to specific public keys, a QCA deciding whether to expend quantum compute cracking an exposed key cannot know whether a strictly older pre-commitment exists. Combined with the 3–12 month height-based FILO windows, the expected return on attacking exposed addresses drops sharply.
+- **Deterrence through uncertainty:** Because all `OP_CRYPTOCOMMIT` outputs are publicly visible in count yet cryptographically unlinkable to specific public keys, a QCA deciding whether to expend quantum compute cracking an exposed key cannot know whether a strictly older pre-commitment exists. Combined with the 3–36 month height-based FILO windows, the expected return on attacking exposed addresses drops sharply.
 
 ### Mempool Front-Running, Malleability, and Griefing Resistance
 
 - **Reveal front-running:** `OP_CRYPTOCOMMIT` deterministically enforces `outputs[i] == <H(old_pk)> <H(new_pk)> OP_CRYPTOMIGRATE` using the committed `new_pk_hash`. Front-running an owner's Reveal transaction in the post-quantum mempool merely executes the owner's exact migration update for them.
-- **Last-block sniping & infinite window stacking:** Eliminated by comparing immutable `(commit_height, commit_txid, commit_vout)` and evaluating `H_spend >= max(first_reveal_height + W, last_reveal_height + W_reset)`. Because `first_reveal_height` is fixed and `W_reset = 4320` blocks is measured from `last_reveal_height`, an attacker cannot stack extensions indefinitely, and once an honest pre-quantum commitment overwrites `migrations_db`, all post-quantum commitments are permanently rejected.
-- **Appendix malleability:** Because `pq_sighash` commits to `non_witness_root`, third parties cannot mutate or append non-witness leaves without invalidating the PQ witness signature.
+- **Last-block sniping & infinite window stacking:** Eliminated by comparing immutable `(commit_height, commit_txid, commit_vout)` and evaluating `H_spend >= max(first_reveal_height + W, last_reveal_height + W_reset)`. Because `first_reveal_height` is fixed and `W_reset` is measured from `last_reveal_height`, an attacker cannot stack extensions indefinitely, and once an honest pre-quantum commitment overwrites `migrations_db`, all post-quantum commitments are permanently rejected.
+- **Appendix malleability:** Because `pq_sighash` commits to `appendix_nw_root` (or `HASH256(chain_bytes)` under `SIGHASH_ANYONECANPAY`) and consensus enforces uniqueness and mandatory consumption of all extension leaves and entries, third parties cannot mutate, duplicate, or append unreferenced leaves without invalidating the transaction.
 
 ## Provenance, Salvage, and Cross-Chain BTC/BCH Dynamics
 
@@ -331,7 +345,7 @@ Once a CRQC exists:
 Post-Q-day, valid secp256k1 signatures create bilateral plausible deniability: an original owner moving funds can claim to be a quantum salvager, and a salvager can claim to be the original owner. However, `migrations_db` preserves an immutable, publicly auditable `commit_height` signal:
 
 - An original owner publishes a pre-quantum commitment for dust (~546 satoshis), whereas a QCA must first expend quantum computation after Q-day and can only produce a strictly younger post-quantum `commit_height`.
-- Coins migrated via pre-quantum commitments carry strong cryptographic provenance of original ownership. Coins migrated via unchallenged post-quantum commitments after surviving a 6–12 month FILO window align with established legal principles of abandoned-property salvage, creating a graduated provenance spectrum rather than binary tainting:
+- Coins migrated via pre-quantum commitments carry strong cryptographic provenance of original ownership. Coins migrated via unchallenged post-quantum commitments after surviving a 12–36 month FILO window align with established legal principles of abandoned-property salvage, creating a graduated provenance spectrum rather than binary tainting:
 
 | Commitment Birth Height | Reveal / Overwrite History | Provenance Signal |
 | --- | --- | --- |
@@ -355,14 +369,14 @@ For pre-fork UTXOs (2009–2017) existing on both BTC and BCH, if BTC adopts no 
 
 1. **Phase 1 — Stateless PQ Registry (CHIP-2026-06):** Activate generic `OP_*SIG` dispatch with FIPS 205 SLH-DSA / SPHINCS+ (`secp256k1 + SPHINCS+` hybrid) so users have a conservative, standardized `new_pk` target.
 2. **Phase 2 — Opcode Reservation and Pre-Commitment Rollout (Immediate):** Reserve `OP_CRYPTOCOMMIT` and standardize the 34-byte bare P2S commitment format (`0x20 <32-byte C> OP_CRYPTOCOMMIT`, enabled by CHIP-2024-12) so wallets and cold-storage users can begin aging commitments well ahead of any deprecation fork.
-3. **Phase 3 — Protocol Activation (Pre-Q-Day or Emergency Upgrade):** Activate `OP_CRYPTOCOMMIT` Reveal rules, `OP_CRYPTOMIGRATE`, `migrations_db`, the generalized Merkle-root transaction extension format, and deprecation rules for standalone secp256k1 spends (with a recommended 12+ month notice period where feasible).
+3. **Phase 3 — Protocol Activation (Pre-Q-Day or Emergency Upgrade):** Activate `OP_CRYPTOCOMMIT` Reveal rules, `OP_CRYPTOMIGRATE`, `migrations_db`, the generalized `nVersion = 5` Merkle-root transaction extension format, and deprecation rules for standalone secp256k1 spends (with a recommended 12+ month notice period where feasible).
 4. **Phase 4 — Future Agility:** Add lighter stateless schemes to the CHIP-2026-06 registry as cryptanalysis matures; users retain `OP_CRYPTOCOMMIT` and multi-hop `migrations_db` chains as permanent insurance against any future cryptographic break.
 
 ## Risks and Trade-Offs
 
 - **Off-UTXO reveal monitoring:** Because reveals update `migrations_db` via `OP_CRYPTOMIGRATE` without moving the target UTXO until the challenge window expires, cold-storage users should monitor `OP_CRYPTOMIGRATE` outputs indexed by `SHA256(old_pk)` (via wallets, explorers, or watchtower alert services) rather than checking only UTXO balances.
-- **Liquidity delay during transition:** The first spend after revealing a key incurs a 3–12 month height-based maturity delay (amortized across all UTXOs sharing that key; once mature, all subsequent spends proceed with zero delay).
-- **`migrations_db` state growth:** Every unique revealed `old_pk` adds one fixed 116-byte record to `migrations_db`. Requiring a real fee-paying pre-commitment transaction (mined at least 100 blocks prior) plus a reveal transaction makes state bloat economically self-limiting, and `OP_CRYPTOMIGRATE` outputs themselves are never stored in the UTXO set.
+- **Liquidity delay during transition:** The first spend after revealing a key incurs a 3–36 month height-based maturity delay depending on UTXO age (amortized across all UTXOs sharing that key; once mature, all subsequent spends proceed with zero delay).
+- **`migrations_db` state growth:** Every unique revealed `old_pk` adds one fixed 112-byte record to `migrations_db`. Requiring a real fee-paying pre-commitment transaction (mined at least 100 blocks prior) plus a reveal transaction makes state bloat economically self-limiting, and `OP_CRYPTOMIGRATE` outputs themselves are never stored in the UTXO set.
 - **Opcode reservation coordination:** Because `OP_CRYPTOCOMMIT` outputs are created prior to full protocol activation, node maintainers and CHIP authors MUST preserve the reserved opcode byte across intervening annual upgrades.
 
 ## Evaluation of Alternatives
@@ -377,14 +391,14 @@ However, CHIP-2026-12 opts for a minimal, **generalized Merkle-root transaction 
 
 | Dimension | CHIP-2025-01 (TXv5) | CHIP-2026-12 Merkle-Root Extension |
 | --- | --- | --- |
-| Ecosystem upgrade surface | Rewrites entire TX encoding (1B version, fractional sats/tokens, sequence bitfield) | Leaves legacy v1/v2 body untouched (`L_0 == legacy TXID`); opt-in trailing leaves |
+| Ecosystem upgrade surface | Rewrites entire TX encoding (1B version, fractional sats/tokens, sequence bitfield) | Leaves legacy v1/v2 body untouched (L_0 == legacy TXID); opt-in trailing leaves |
 | Deployment coupling | Non-urgent long-term vision; high friction for wallets, exchanges, hardware signers | Urgency-decoupled; deployable rapidly ahead of a CRQC threat |
-| Immutable covenant compatibility | Detached sigs replace `scriptSig` sigs with 1–2B indices; only `SIGHASH_DETACHED` (`0x40`); no `OP_CHECKDATASIG` | Retains legacy sig in `scriptSig`; preserves `OP_SIZE` checks, arbitrary sighash flags, and `OP_CHECKDATASIG` |
-| Extensibility & SPV proofs | Flat `HASH256` over full TX; adding new regions alters truncation/sighash rules | Typed Merkle leaves (`non_witness_root` + `witness_root`); independent SPV proofs for `L_0` or any leaf without downloading PQ witnesses |
+| Immutable covenant compatibility | Detached sigs replace scriptSig sigs with 1-2B indices; only SIGHASH_DETACHED (0x40); no OP_CHECKDATASIG | Retains legacy sig in scriptSig; preserves OP_SIZE checks, arbitrary sighash flags, and OP_CHECKDATASIG |
+| Extensibility & SPV proofs | Flat HASH256 over full TX; adding new regions alters truncation/sighash rules | Typed Merkle leaves (non_witness_root + witness_root); constant 2-hash SPV proof for L_0 without downloading PQ witnesses |
 
 - **Decoupling quantum readiness from a full encoding overhaul:** As noted in the TXv5 rationale and discussion, replacing the base transaction encoding imposes substantial coordination costs across exchanges, hardware wallets, and indexers, and is best deferred until network dominance makes broad ecosystem migration low-risk. Quantum defense cannot be gated on that timeline. Keeping the legacy transaction body byte-for-byte intact ensures zero disruption to standard transactions and existing parsing stacks when no migration leaves are attached.
 - **Retroactive compatibility with immutable legacy contracts:** TXv5 detached signatures are designed for newly authored transactions that push a 1–2 byte index (`OP_0`–`OP_16`) *in place of* a signature in `scriptSig` under a single `SIGHASH_DETACHED` mode. Existing legacy covenants may hardcode `OP_SIZE` checks on 64-byte Schnorr signatures, rely on specific sighash flags (`SIGHASH_SINGLE`, `SIGHASH_ANYONECANPAY`), or verify off-chain oracle messages via `OP_CHECKDATASIG`. Keeping the legacy signature in `scriptSig` and matching PQ witness signatures by `(old_pk_hash, target_digest)` in `W_pq_sigs` handles every pre-existing script unmodified.
-- **Typed Merkle-tree extensibility and lightweight SPV verification:** Because TXv5 computes a flat `HASH256` across the entire transaction, introducing additional non-witness vs. witness regions later requires redefining sighash truncation boundaries. Separating `non_witness_root` (rooted at `L_0 = HASH256(legacy_body)`) from `witness_root` yields a permanent, forward-compatible container: future non-witness and witness features slot in as typed leaves without modifying `TXID` or `SIGHASH` rules, and SPV/light clients can verify the legacy body (`L_0`) or an individual appendix leaf directly against the block's Merkle root without downloading multi-kilobyte PQ witness payloads.
+- **Typed Merkle-tree extensibility and lightweight SPV verification:** Because TXv5 computes a flat `HASH256` across the entire transaction, introducing additional non-witness vs. witness regions later requires redefining sighash truncation boundaries. Separating `non_witness_root` (committing to `L_0` and `appendix_nw_root`) from `witness_root` yields a permanent, forward-compatible container: future non-witness and witness features slot in as typed leaves without modifying `TXID` or `SIGHASH` rules, and SPV/light clients can verify the legacy body (`L_0`) in 2 hashes against `TXID` without downloading multi-kilobyte PQ witness payloads.
 
 ### 2. Contract-Layer Migrations Using TXv5 Read-Only Inputs and CashTokens
 
@@ -402,6 +416,7 @@ CHIP-2026-12 and CHIP-2025-01 are complementary rather than mutually exclusive:
 
 - **Sub-CHIP synergy:** Independent, backwards-compatible components extracted from TXv5—specifically the **unified 100,000-byte bytecode/stack limits**—align directly with post-quantum signature and witness size needs.
 - **Future TXv5 convergence:** Should a Version 5 core transaction encoding (compact headers, fractional satoshis/CashTokens) activate later, v5 transactions can adopt the exact same two-subtree Merkle-root extension framework—setting `L_0 = HASH256(v5_core_body)` and encoding TXv5's `Detached Signatures` cleanly as a typed witness leaf alongside `W_pq_sigs`. Conversely, if TXv5 activates first, `NW_migrations` and `W_pq_sigs` can be layered as Merkle-root appendices atop the v5 core body.
+- **Version number coordination (`nVersion = 5`):** Both CHIP-2026-12 and CHIP-2025-01 target `nVersion = 5` as the first historically unused transaction version on BCH (historical `nVersion = 3` and `4` transactions exist on-chain). Whichever proposal activates first claims `nVersion = 5`; the subsequent upgrade either adopts the next free version (`nVersion = 6`) or converges both encodings under a unified `nVersion = 5` specification.
 
 ## References
 
@@ -416,11 +431,11 @@ CHIP-2026-12 and CHIP-2025-01 are complementary rather than mutually exclusive:
 
 ## Changelog
 
-- **v0.3 – 2026-12-04**
-    - Refactored the protocol from contract/CashTokens plumbing into a pure consensus key-migration layer (`OP_CRYPTOCOMMIT`, prunable `0`-satoshi `OP_CRYPTOMIGRATE`, and `migrations_db` with `rev*.dat` reorg undo) using canonical `(commit_height, commit_txid, commit_vout)` strict-ratchet ordering and native block-height challenge windows evaluated at spend time.
+- **v0.3 – 2026-12-11**
+    - Refactored the protocol from contract/CashTokens plumbing into a pure consensus key-migration layer (`OP_CRYPTOCOMMIT`, prunable `0`-satoshi `OP_CRYPTOMIGRATE`, and fixed 112-byte `migrations_db` records with `rev*.dat` reorg undo) using canonical `(commit_height, commit_txid, commit_vout)` strict-ratchet ordering and native block-height challenge windows (updated to 3 / 12 / 24–36 months per feedback) evaluated at spend time.
     - Eliminated the Path A / Path B split, CashTokens NFTs, TXID unpacking, `1-in-2-out` pre-commit shape restrictions, and challenge bonds; all script types (P2PK, P2PKH, multisig, covenants, and `OP_CHECKDATASIG` oracles) now share one uniform `OP_*SIG` lookup rule.
-    - Introduced a generalized Merkle-root transaction extension format (`non_witness_root` + `witness_root` under a single `TXID` whose first leaf equals the legacy TXID), retaining valid legacy signatures in `scriptSig`, placing public-key update chains in `NW_migrations`, and placing per-invocation `(old_pk_hash, digest)` CHIP-2026-06 PQ signatures in `W_pq_sigs` (triggered only when a deprecated `OP_*SIG` evaluates `TRUE`).
-    - Changed title to "Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)."
+    - Introduced a generalized `nVersion = 5` Merkle-root transaction extension format with domain-separated hashing (`0x00` leaves, `0x01` internal nodes with `0x00..00` odd padding, `0x02` top root, constant 2-hash SPV proof for `L_0`), retaining valid legacy signatures in `scriptSig`, placing public-key update chains in `NW_migrations`, and placing per-invocation `(old_pk_hash, digest)` CHIP-2026-06 PQ signatures in `W_pq_sigs` (triggered only when a deprecated `OP_*SIG` evaluates `TRUE`, with `pq_sighash` committing to `appendix_nw_root` or `HASH256(chain_bytes)` under `SIGHASH_ANYONECANPAY`, plus uniqueness and mandatory-consumption anti-malleation rules).
+    - Added Evaluation of Alternatives comparing against CHIP-2025-01 (TXv5) detached signatures and read-only inputs, and updated title to *CHIP-2026-12: Post-Quantum Key Migration (PQKM) for Bitcoin Cash (BCH)*.
 - **v0.2 – 2026-12-04**
     - Unified migration targets onto 32-byte P2SH32 (`target_p2sh32_hash`), adding Script SPHINCS+ P2SH32 and Quantumroot vault support, multi-commitment target hedging, and CHIP-2026-06 v0.2 hybrid-key compatibility.
 - **v0.1 – 2026-12-04**
