@@ -73,7 +73,7 @@ independently or factored into companion CHIPs:
    recovery profiles.
 2. **Consensus migration state & priority arbitration** (core PQKM): persistent
    single-hop `migrations_db` index, block-start snapshot semantics,
-   `CHIP-2025-03` tick-normalized maturity and challenge windows, and $O(1)$
+   `CHIP-2025-03` tick-normalized maturity and challenge windows, and `O(1)`
    40-byte path aggregates.
 3. **Supplementary authorization & generalized transaction envelope**
    (companion-CHIP candidate): an `outer_version = 5` Merkle-root transaction
@@ -147,7 +147,7 @@ We consider an adversary who can:
 
 We assume the adversary cannot:
 
-- Break SHA-256 preimage resistance ($2^{128}$ quantum work under Grover's
+- Break SHA-256 preimage resistance (`2^128` quantum work under Grover's
   algorithm) or collision resistance.
 - Rewrite deep proof-of-work blockchain history beyond the commitment maturity
   horizon (`COMMIT_MATURITY_TICKS = 60000`, matching BCH coinbase maturity).
@@ -199,13 +199,10 @@ recording their immutable creation height in the UTXO set.
 To prevent pre-compromise commitment squatting, `C` binds a domain-separated
 signature payload `sig_payload = sig_mode || sigma` produced by `source_pk`:
 
-$$
-m = \operatorname{SHA256}(\text{"BCH-CRYPTO-MIGRATE-v1"} \parallel \operatorname{varbytes}(\text{source\_pk}) \parallel \text{secret} \parallel \text{target\_pk\_hash})
-$$
-
-$$
-C = \operatorname{SHA256}(\text{"BCH-CRYPTO-COMMIT-v1"} \parallel \operatorname{varbytes}(\text{source\_pk}) \parallel \text{secret} \parallel \text{target\_pk\_hash} \parallel \operatorname{varbytes}(\text{sig\_payload}))
-$$
+```text
+m = SHA256("BCH-CRYPTO-MIGRATE-v1" || varbytes(source_pk) || secret || target_pk_hash)
+C = SHA256("BCH-CRYPTO-COMMIT-v1"  || varbytes(source_pk) || secret || target_pk_hash || varbytes(sig_payload))
+```
 
 with `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
 
@@ -236,7 +233,7 @@ with `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
   recovery. The Phase 1 wallet specification defines both:
     - **Seed-recoverable profile:** Standardized hardened derivation,
       byte-identical deterministic signing, and deterministic `C` recomputation
-      (enabling $O(1)$ UTXO discovery by scripthash lookup from seed alone),
+      (enabling `O(1)` UTXO discovery by scripthash lookup from seed alone),
       verified by cross-wallet restoration tests.
     - **Backup-recoverable profile:** Standardized encrypted backup of
       `(source_pk, secret, target_pk_hash, sig_payload)` for hardware signers
@@ -245,7 +242,7 @@ with `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
 - **Minimal-dust funding rule:** Wallets MUST fund `OP_CRYPTOCOMMIT` outputs
   strictly at minimal dust (~573–1,000 satoshis) from unrelated inputs (never
   from an unexposed key being protected) and supply reveal fees and any
-  insertion burn from a separate signed input at index $k \neq i$.
+  insertion burn from a separate signed input at index `k != i`.
 
 ### 3. Consensus Migration State (`migrations_db`) and Reveal Rules
 
@@ -265,15 +262,23 @@ single-hop edges, with deterministic rollback across chain reorganizations:
 
 **Ordering vs. Duration (`CHIP-2025-03` Compatibility):** Raw block height
 determines **which came first**; `CHIP-2025-03` 1-second ticks
-($T(h) = \operatorname{HeightToTick}(h)$) determine **how much target time has
+(`T(h) = HeightToTick(h)`) determine **how much target time has
 elapsed**:
 
-- **Strict priority ratchet (raw height):** Commitment $A$ supersedes $B$
-  ($A \prec B$) iff
-  $$(A.\text{commit\_height},\ A.\text{commit\_txid},\ A.\text{commit\_vout}) <_{\text{lex}} (B.\text{commit\_height},\ B.\text{commit\_txid},\ B.\text{commit\_vout})$$
+- **Strict priority ratchet (raw height):** Commitment `A` supersedes `B`
+  (`A < B`) iff
+
+  ```text
+  (A.commit_height, A.commit_txid, A.commit_vout) < (B.commit_height, B.commit_txid, B.commit_vout)
+  ```
+
   with `commit_txid` compared in standard BCH CTOR / `arith_uint256` order.
 - **Commitment maturity (ticks):** Spending an `OP_CRYPTOCOMMIT` UTXO requires
-  $$T(H_{\text{reveal}}) - T(H_{\text{commit}}) \ge \text{COMMIT\_MATURITY\_TICKS}$$
+
+  ```text
+  T(H_reveal) - T(H_commit) >= COMMIT_MATURITY_TICKS
+  ```
+
   where `COMMIT_MATURITY_TICKS = 60000` (an independent constant matching
   coinbase maturity under `CHIP-2025-03`: 100 ten-minute blocks or 1,000
   one-minute blocks). Its purpose is reorg protection between commitment
@@ -292,18 +297,22 @@ elapsed**:
 - **Block-start snapshot & uniqueness:** All signature checks in block `H` read
   the `H - 1` `migrations_db` snapshot; all reveals in block `H` validate
   against `H - 1` and apply post-block. At most one reveal per `source_pk_hash`
-  per block is valid, keeping post-block updates strictly $O(1)$ per reveal and
+  per block is valid, keeping post-block updates strictly `O(1)` per reveal and
   order-independent. A confirmed reveal therefore takes effect for signature
   validation starting at block `H + 1`.
 
 ### 4. Unbounded Remigration & Tick-Normalized Challenge Windows
 
 To avoid arbitrary lifetime hop caps (R15) while keeping consensus validation
-bounded (R13) and reveals strictly $O(1)$ (no eager path-flattening DoS):
+bounded (R13) and reveals strictly `O(1)` (no eager path-flattening DoS):
 
 - **Density-bounded per-TX hop budget:** Instead of a fixed lifetime cap, Pass
   1 walks single-hop edges in `migrations_db` up to a transaction-level budget:
-  $$\sum_{e \in \text{NW\_migrations}} \text{hops}(e) \le \left\lfloor \frac{\text{tx\_serialized\_bytes}}{\text{BYTES\_PER\_MIGRATION\_HOP}} \right\rfloor$$
+
+  ```text
+  sum(hops(e) for e in NW_migrations) <= floor(tx_serialized_bytes / BYTES_PER_MIGRATION_HOP)
+  ```
+
   rejecting missing edges, cycles, or budget exhaustion immediately (e.g., at
   `BYTES_PER_MIGRATION_HOP = 64`–`128`, a standard ~8 KB hybrid spend resolves
   62–125 hops with no lifetime ceiling). Nodes may memoize resolved paths
@@ -316,10 +325,13 @@ bounded (R13) and reveals strictly $O(1)$ (no eager path-flattening DoS):
   tags from permitted spend policies—e.g., under `CHIP-2026-06` v0.3's launch
   policy, compound `secp256k1 + SLH-DSA-128s` is permitted while standalone
   `0x08` is not).
-- **Tick-normalized age-sensitive challenge windows:** Let $T_u = T(\text{utxo\_height})$,
-  $T_f = T(M.\text{first\_reveal\_height})$, and $T_l = T(M.\text{last\_reveal\_height})$
+- **Tick-normalized age-sensitive challenge windows:** Let `T_u = T(utxo_height)`,
+  `T_f = T(M.first_reveal_height)`, and `T_l = T(M.last_reveal_height)`
   evaluated in unsigned 64-bit arithmetic. Each hop requires:
-  $$T(H_{\text{spend}}) \ge \max\big(T_f + W(T_u, T_f),\ T_l + W_{\text{reset}}\big)$$
+
+  ```text
+  T(H_spend) >= max(T_f + W(T_u, T_f), T_l + W_reset)
+  ```
 
 | Target UTXO Age Class | Condition (Raw Height / Ticks) | Candidate Window W (Ticks) | Nominal Duration |
 | --- | --- | --- | --- |
@@ -328,14 +340,18 @@ bounded (R13) and reveals strictly $O(1)$ (no eager path-flattening DoS):
 | Recently active | All other UTXOs | 7,776,000 | ~3 months |
 | Contention reset (W_reset) | Applied from last_reveal_height (W_reset <= W_recent) | 2,592,000–7,776,000 | ~1–3 months |
 
-- **Exact 40-byte path aggregate:** Because $W(T_u, T_f)$ is monotonically
-  nondecreasing in $T_f$ for any fixed $T_u$, and `HeightToTick` is strictly
-  increasing in height, evaluating all hops $M_0 \dots M_{k-1}$ reduces exactly
-  to checking $F_{\max} = \max_i M_i.\text{first\_reveal\_height}$ and
-  $L_{\max} = \max_i M_i.\text{last\_reveal\_height}$:
-  $$T(H_{\text{spend}}) \ge \max\big(T(F_{\max}) + W(T_u, T(F_{\max})),\ T(L_{\max}) + W_{\text{reset}}\big)$$
+- **Exact 40-byte path aggregate:** Because `W(T_u, T_f)` is monotonically
+  nondecreasing in `T_f` for any fixed `T_u`, and `HeightToTick` is strictly
+  increasing in height, evaluating all hops `M_0 .. M_{k-1}` reduces exactly
+  to checking `F_max = max_i(M_i.first_reveal_height)` and
+  `L_max = max_i(M_i.last_reveal_height)`:
+
+  ```text
+  T(H_spend) >= max(T(F_max) + W(T_u, T(F_max)), T(L_max) + W_reset)
+  ```
+
   Pass 1 therefore collapses each resolved entry into a fixed 40-byte aggregate
-  `(terminal_pk_hash, F_max, L_max)`, making Pass 2 eligibility checks $O(1)$
+  `(terminal_pk_hash, F_max, L_max)`, making Pass 2 eligibility checks `O(1)`
   regardless of migration depth. *(If a future upgrade adds a non-monotonic
   acceleration rule, Pass 1 falls back to tracking per-class effective
   deadlines directly.)*
@@ -374,8 +390,8 @@ transaction envelope** (`outer_version = 5`, non-coinbase only):
   signatures remain valid inside an enveloped spend. *(Note: the consensus
   `TXID` commits to the full envelope rather than `L_0`, so pre-signed
   descendants hardcoding `L_0` as `prev_txid` are outside scope.)*
-- **Domain-separated Merkle-root `TXID`:** Let $L_0 = \operatorname{HASH256}(\text{Legacy TX Body})$.
-  Distinct prefixes (`0x00` leaves, `0x01` internal nodes with $0^{32}$ odd
+- **Domain-separated Merkle-root `TXID`:** Let `L_0 = HASH256(Legacy TX Body)`.
+  Distinct prefixes (`0x00` leaves, `0x01` internal nodes with `0x00 * 32` odd
   padding, `0x02` top root) bind `non_witness_root` (committing `L_0` and
   `appendix_nw_root`) and `witness_root` into a single `TXID`, giving SPV
   wallets and hardware signers a constant 2-hash (64-byte) proof of the
@@ -412,7 +428,7 @@ transaction envelope** (`outer_version = 5`, non-coinbase only):
      verification.
   2. **Pass 2:** Lock-free parallel input script execution against the `H - 1`
      snapshot with exact `CHIP-2021-05` `hashDigestIterations` and lookup
-     `opCost` accounting (blocking loop-hashing DoS), plus $O(1)$ tick-window
+     `opCost` accounting (blocking loop-hashing DoS), plus `O(1)` tick-window
      checks against each input's `utxo_height`.
   3. **Pass 3:** Mandatory consumption assertion for every `NW_migrations` and
      `W_sigs` entry, transaction-level density-bounded `W_sigs` verification
@@ -635,7 +651,7 @@ decoupled tracks:
     - Updated title and ID to *CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash*, explicitly linking to `CHIP-2026-12_PQR` v1.0 and adding formal Design Requirements (R1–R17).
     - **Modular architecture & companion-CHIP boundaries:** Refactored `readme.md` into an architectural overview and specification index separating Phase 1 commitments/recovery, core consensus migration state, and the generalized transaction envelope.
     - **Faster Blocks (`CHIP-2025-03`) tick integration:** Separated raw block height (immutable commitment priority) from 1-second ticks (`COMMIT_MATURITY_TICKS = 60000` and tick-normalized age-sensitive challenge windows).
-    - **Unbounded lifetime remigration & $O(1)$ path aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 40-byte monotonic challenge-window aggregates `(terminal_pk_hash, F_max, L_max)`.
+    - **Unbounded lifetime remigration & `O(1)` path aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 40-byte monotonic challenge-window aggregates `(terminal_pk_hash, F_max, L_max)`.
     - **Indivisible compound identities & `CHIP-2026-06` v0.3 alignment:** Specified atomic migration identity over complete serialized public-key elements, distinguished recognized registry tags from permitted active authorization policies, and aligned `OP_SIGHASH` composability.
     - **Outer transaction envelope & tagged `sig_binding`:** Upgraded the candidate extension to an `outer_version = 5` envelope enclosing `inner_version` (`1` or `2`) for exact `OP_TXVERSION` and BIP-143 preimage compatibility, and added `sig_binding` (`0x00` zero placeholders and `0x01` preserved `SHA256(sig_body)` supplementary authorization).
     - **Normative precision:** Reconciled liquidity lifecycle claims, added seed- vs. backup-recoverable wallet profiles, removed speculative legal provenance tables in favor of consensus-limit boundaries, and documented open research items (ZK seed-provenance acceleration, Q-Proof interoperability, external reveal sponsorship).
