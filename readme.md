@@ -2,7 +2,7 @@
 
         Title: CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash
         First Submission Date: 2026-12-04
-        Last Edit Date: 2026-12-16
+        Last Edit Date: 2026-12-17
         Owners: bitcoincashautist (ac-A60AB5450353F40E)
         Type: Technical
         Layers: Consensus
@@ -230,11 +230,15 @@ signature payload `sig_payload = sig_mode || sigma` produced by the signing
 authority corresponding to `source_pk`:
 
 ```text
-m = SHA256("BCH-CRYPTO-MIGRATE-v1" || varbytes(source_pk) || secret || target_pk_hash)
-C = SHA256("BCH-CRYPTO-COMMIT-v1"  || varbytes(source_pk) || secret || target_pk_hash || varbytes(sig_payload))
+m = SHA256(MIGRATE_TAG || varbytes(source_pk) || secret || target_pk_hash)
+C = SHA256(COMMIT_TAG  || varbytes(source_pk) || secret || target_pk_hash || varbytes(sig_payload))
 ```
 
-where `varbytes(x)` denotes canonical minimal `CompactSize(|x|) || x`, `secret`
+where `(MIGRATE_TAG, COMMIT_TAG)` are `("BCH-CRYPTO-MIGRATE-v1",
+"BCH-CRYPTO-COMMIT-v1")` on mainnet and `("BCH-TEST-CRYPTO-MIGRATE-v1",
+"BCH-TEST-CRYPTO-COMMIT-v1")` on non-mainnet test networks (preventing test
+reveals from replaying onto mainnet), `varbytes(x)` denotes canonical minimal
+`CompactSize(|x|) || x`, `secret`
 is a 32-byte high-entropy secret known only to the holder, and
 `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
 
@@ -514,7 +518,7 @@ marked *Planned* are being split out from the v0.3 monolithic draft):
 pqcm/
 ├── readme.md                         # Overview, requirements, architecture & index (this file)
 ├── specification/                    # Core consensus migration protocol (PQR Step 7)
-│   ├── commitments.md                # [Planned] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
+│   ├── commitments.md                # [Draft] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
 │   ├── migration-state.md            # [Planned] migrations_db state machine, snapshots, undo & serialization
 │   ├── reveal.md                     # [Planned] OP_CRYPTOCOMMIT -> OP_CRYPTOMIGRATE reveal & mempool policy
 │   ├── challenge-windows.md          # [Planned] Tick-normalized windows & 40-byte eligibility aggregates

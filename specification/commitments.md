@@ -4,7 +4,7 @@
         Parent CHIP: CHIP-2026-12_PQKM (v0.4 WIP)
         PQR Alignment: CHIP-2026-12_PQR Steps 3–5
         Status: Draft (Candidate Phase 1 Specification)
-        Last Edit Date: 2026-12-16
+        Last Edit Date: 2026-12-17
 
 > **Draft status — do not create real commitments yet:** No opcode byte,
 > signing-mode template, or recovery derivation path in this document is
@@ -87,8 +87,10 @@ Priority(C) = (commit_height, commit_txid, commit_vout)
 
 where `commit_height` is the raw block height of the block containing the
 commitment output, `commit_txid` is the creating transaction's TXID compared in
-standard BCH CTOR / `arith_uint256` ascending order, and `commit_vout` is the
-output index.
+standard BCH CTOR / `arith_uint256` ascending order (equivalent to
+lexicographical ascending order of the standard RPC display-hex string, i.e.,
+comparing raw 32-byte `HASH256` bytes from index `31` down to `0`), and
+`commit_vout` is the output index.
 
 - Commitment `A` has strictly higher priority than commitment `B` (`A < B`) iff
   `Priority(A) < Priority(B)` lexicographically.
@@ -154,9 +156,15 @@ SLH-DSA-SHA2-128s` hybrid key) is an **indivisible migration identity**.
 ### SC-8. Network Applicability and Consensus Independence
 
 Commitments constructed under this specification use explicit Bitcoin Cash
-domain separation (`"BCH-CRYPTO-MIGRATE-v1"` and `"BCH-CRYPTO-COMMIT-v1"`).
+domain separation distinguishing mainnet (`"BCH-CRYPTO-MIGRATE-v1"` and
+`"BCH-CRYPTO-COMMIT-v1"`) from non-mainnet test networks
+(`"BCH-TEST-CRYPTO-MIGRATE-v1"` and `"BCH-TEST-CRYPTO-COMMIT-v1"`).
 
 - A commitment authorizes key migration strictly on Bitcoin Cash.
+- Because commitments do not bind a UTXO outpoint, separating mainnet and
+  non-mainnet domain tags prevents a commitment revealed on a test network
+  (e.g., chipnet or testnet4) from being replayed onto mainnet if a user
+  inadvertently reuses a mainnet key during testing.
 - Bitcoin Cash consensus remains strictly independent of external blockchains.
   Any future cross-chain interoperability (such as compatible signing conventions
   or optional re-anchoring of commitments from BTC) MUST require explicit user
@@ -224,13 +232,19 @@ Bitcoin Cash network:
 
 A commitment is constructed locally from four components:
 
-1. **`source_pk`** (byte string, `len >= 33`): The exact serialized public-key
+1. **`source_pk`** (byte string): The exact canonical serialized public-key
    element being protected:
    - For legacy `secp256k1`: a `STRICTENC` 33-byte compressed (`0x02`/`0x03`)
      or 65-byte uncompressed (`0x04`) public key.
    - For `CHIP-2026-06` and future registry schemes: the exact canonical atomic
-     or compound public-key element recognized by consensus at reveal time
-     (whether active or deprecated).
+     or compound public-key element recognized by consensus at reveal time,
+     whether active or deprecated (for example, 66-byte compressed or 98-byte
+     uncompressed `secp256k1 + SLH-DSA-SHA2-128s` launch hybrids).
+   - *Reveal delivery size note:* While `varbytes` imposes no intrinsic
+     byte-length ceiling on `source_pk` or `sig_payload`, revealing via
+     standard `scriptSig` is subject to BCH's `10,000`-byte VM element and
+     script size limits (`CHIP-2021-05`), which comfortably accommodate
+     `secp256k1` and `CHIP-2026-06` launch hybrids (~8.1 KB total `scriptSig`).
 2. **`secret`** (exact 32 bytes): A high-entropy 32-byte blinding secret known
    only to the holder. Prevents offline linking of `C` to `source_pk` or
    `target_pk_hash`. For HD wallets, `secret` MUST be derived from a dedicated
@@ -252,12 +266,22 @@ A commitment is constructed locally from four components:
 
 ### 3.3 Domain-Separated Digests
 
+Select the network domain-separation tags according to whether the target
+network is Bitcoin Cash mainnet or any non-mainnet test network (`testnet3`,
+`testnet4`, `chipnet`, `scalenet`, `regtest`):
+
+| Network Class | MIGRATE_TAG | COMMIT_TAG |
+| --- | --- | --- |
+| Mainnet | BCH-CRYPTO-MIGRATE-v1 | BCH-CRYPTO-COMMIT-v1 |
+| Non-mainnet (testnet / chipnet / regtest) | BCH-TEST-CRYPTO-MIGRATE-v1 | BCH-TEST-CRYPTO-COMMIT-v1 |
+
 Compute the 32-byte migration message digest `m` and the 32-byte on-chain
-commitment hash `C`:
+commitment hash `C` (note that `m` is computed identically for all `sig_mode`
+values):
 
 ```text
 m = SHA256(
-      "BCH-CRYPTO-MIGRATE-v1"
+      MIGRATE_TAG
    || varbytes(source_pk)
    || secret
    || target_pk_hash
@@ -266,19 +290,13 @@ m = SHA256(
 sig_payload = sig_mode || sigma
 
 C = SHA256(
-      "BCH-CRYPTO-COMMIT-v1"
+      COMMIT_TAG
    || varbytes(source_pk)
    || secret
    || target_pk_hash
    || varbytes(sig_payload)
 )
 ```
-
-*Open Phase 1 question (testnet/chipnet domain separation):* Evaluate before
-freeze whether test networks should share `"BCH-CRYPTO-MIGRATE-v1"` (relying on
-distinct HD `coin_type'` `1'` vs. `145'` and independent UTXO sets) or use a
-network-distinct tag so test signatures cannot be replayed if a user
-accidentally reuses mainnet keys on a test network.
 
 ---
 
@@ -307,13 +325,14 @@ Unrecognized `sig_mode` values—or pairing `0x01`/`0x02` with a non-`secp256k1`
 pre-hash** and **no trailing sighash-type byte**:
 
 - **Legacy `secp256k1` (`33B` or `65B`):**
+  - `len(sigma) == 0` MUST be rejected.
   - If `len(sigma) == 64`: parsed and verified as a BCH Schnorr signature over
     `m`.
   - Otherwise: parsed and verified as a BIP-66 strict DER ECDSA signature over
     `m`, with high-S permitted (`LOW_S` not enforced).
   - *Implementer note:* ECDSA signers emitting `0x00` SHOULD verify that the
     resulting DER signature does not happen to have `len(sigma) == 64` (which
-    consensus dispatches as Schnorr; probability `~2^-48`), retrying with a
+    consensus dispatches as Schnorr; probability `~2^-47`), retrying with a
     documented deterministic counter or preferring Schnorr.
 - **`CHIP-2026-06` atomic or compound keys:**
   - Verified using the scheme's canonical data-signature encoding (`CHIP-2026-06`
@@ -321,19 +340,21 @@ pre-hash** and **no trailing sighash-type byte**:
     byte.
   - For the launch `secp256k1 + SLH-DSA-SHA2-128s` compound policy:
     `sigma = frame(secp_sig) || slh_sig[7856]`, where `secp_sig` verifies `m`
-    (64B Schnorr, or strict DER ECDSA with high-S permitted) and `slh_sig`
-    verifies `0x00 || 0x00 || m` under FIPS 205 pure `slh_verify` (empty
-    context). Both legs MUST verify.
+    (64B Schnorr, or strict DER ECDSA with high-S permitted under
+    `OP_CRYPTOCOMMIT`'s uniform `LOW_S` relaxation) and `slh_sig` verifies
+    `0x00 || 0x00 || m` under FIPS 205 pure `slh_verify` (empty context). Both
+    legs MUST verify.
 
 ### 4.2 `sig_mode = 0x01` — Bitcoin Signed Message (Legacy Compatibility Candidate)
 
 Permitted only when `source_pk` is a `STRICTENC` 33-byte or 65-byte
 `secp256k1` key.
 
-1. Format the 86-byte (`0x56`) ASCII payload:
+1. Format the ASCII payload (86 bytes / `0x56` on mainnet; 91 bytes / `0x5b` on
+   non-mainnet):
 
    ```text
-   msg_text = "BCH-CRYPTO-MIGRATE-v1:" || lowercase_hex(m)
+   msg_text = MIGRATE_TAG || ":" || lowercase_hex(m)
    ```
 
    where `lowercase_hex(m)` is the 64-byte lowercase hexadecimal encoding
@@ -341,17 +362,22 @@ Permitted only when `source_pk` is a `STRICTENC` 33-byte or 65-byte
 2. Compute the legacy Bitcoin Signed Message digest:
 
    ```text
-   d_msg = HASH256(0x18 || "Bitcoin Signed Message:\n" || 0x56 || msg_text)
+   d_msg = HASH256(
+             0x18 || "Bitcoin Signed Message:\n"
+          || CompactSize(len(msg_text)) || msg_text
+   )
    ```
 
 3. `sigma` MUST be an exact 65-byte recoverable ECDSA signature
    `header (1B) || r (32B BE) || s (32B BE)` satisfying:
-   - `r in [1, n - 1]` and `s in [1, n - 1]` (high-S permitted).
+   - `r in [1, n - 1]` and `s in [1, n - 1]` (rejecting zero or overflowed
+     scalars; high-S permitted).
    - If `len(source_pk) == 65` (uncompressed): `header in [27, 30]`.
    - If `len(source_pk) == 33` (compressed): `header in [31, 34]`.
    - SegWit headers (`35..42`) and all other header values are rejected.
-   - Public-key recovery from `(d_msg, header, r, s)` MUST succeed and produce
-     the exact byte string `source_pk`.
+   - Public-key recovery from `(d_msg, recid = (header - 27) mod 4, r, s)` with
+     compression flag `(header >= 31)` MUST succeed and produce the exact byte
+     string `source_pk`.
 
 ### 4.3 `sig_mode = 0x02` — Deterministic Virtual Transaction (Experimental Candidate)
 
@@ -360,31 +386,45 @@ Permitted only when `source_pk` is a `STRICTENC` 33-byte or 65-byte
 HSMs that lack `signmessage` but can sign BCH `SIGHASH_ALL | SIGHASH_FORKID`
 (`0x41`) P2PKH transactions while authenticating `HASH256(prev_tx)`.
 
-`sigma` is a standard `OP_CHECKSIG` signature with trailing byte `0x41`
-(65-byte Schnorr `|| 0x41` if `len(sigma) == 65`, else BIP-66 strict DER ECDSA
-with high-S permitted `|| 0x41`) over the BIP-143 `SIGHASH_ALL | SIGHASH_FORKID`
-digest of a deterministic, provably unmineable two-transaction pair
-`(virtual_prev_tx, virtual_tx)` reconstructed at reveal time from
-`(source_pk, secret, target_pk_hash)`:
+`sigma` MUST be non-empty and end with trailing sighash byte `0x41`
+(`SIGHASH_ALL | SIGHASH_FORKID`); any empty `sigma` or other trailing byte MUST
+be rejected. Let `raw_sig = sigma[0 .. len(sigma) - 2]`. If
+`len(raw_sig) == 64` (`len(sigma) == 65`), `raw_sig` is verified as a BCH
+Schnorr signature; otherwise it is verified as a BIP-66 strict DER ECDSA
+signature with high-S permitted (as in `0x00`, ECDSA signers SHOULD avoid
+64-byte DER encodings). `raw_sig` verifies the BIP-143
+`SIGHASH_ALL | SIGHASH_FORKID` digest of a deterministic, provably unmineable
+two-transaction pair `(virtual_prev_tx, virtual_tx)` reconstructed at reveal
+time from `(source_pk, m, target_pk_hash)`:
 
 - **`virtual_prev_tx` (common structure):**
   - `nVersion = 1` (`0x01000000`)
   - 1 input: `prev_txid = 0x00 * 32`, `prev_vout = 0x00000000` (neither a valid
     regular outpoint nor a coinbase `0xffffffff`, so provably unmineable on BCH
-    and BTC), `scriptSig = 0x35 || "BCH-CRYPTO-MIGRATE-v1" || secret` (54 bytes
-    push-only, serialized with `CompactSize` `0x36`), `nSequence = 0xffffffff`.
+    and BTC), `scriptSig = pushdata(MIGRATE_TAG || m)` — a single direct
+    push-data opcode `(len(MIGRATE_TAG) + 32)` followed by `MIGRATE_TAG || m`
+    (`0x35 || "BCH-CRYPTO-MIGRATE-v1" || m`, 54 bytes / `CompactSize` `0x36` on
+    mainnet; `0x3a || "BCH-TEST-CRYPTO-MIGRATE-v1" || m`, 59 bytes /
+    `CompactSize` `0x3b` on non-mainnet), `nSequence = 0xffffffff`.
   - 1 output: `value = V_in` (`uint64 LE`),
     `scriptPubKey = P2PKH(source_pk)` (`OP_DUP OP_HASH160 0x14 <HASH160(source_pk)> OP_EQUALVERIFY OP_CHECKSIG`).
   - `nLockTime = 0`.
+
+  Embedding `m` rather than raw `secret` in `virtual_prev_tx` binds the exact
+  serialized `source_pk`, `secret`, `target_pk_hash`, and `MIGRATE_TAG` under
+  SHA-256 across all signing modes while avoiding exposure of raw `secret` to
+  transport layers carrying `virtual_prev_tx` to a hardware signer.
+
 - **`virtual_tx` — Two Experimental Templates (exactly one—or neither—to be
   frozen prior to Phase 1):**
-  - **Template A (`OP_RETURN`, minimal):** `V_in = 1000` sats; 1 input spending
-    `HASH256(virtual_prev_tx):0` (`nSequence = 0xffffffff`); 1 output with
-    `value = 0` and `scriptPubKey = OP_RETURN 0x20 <target_pk_hash>`;
-    `nLockTime = 0`.
-  - **Template B (Two-output P2PKH, firmware-tolerant):** `V_in = 20300` sats;
-    1 input spending `HASH256(virtual_prev_tx):0` (`nSequence = 0xffffffff`);
-    2 outputs of `10000` sats each (standard ~1.5% / 300-sat fee):
+  - **Template A (`OP_RETURN`, minimal):** `nVersion = 1` (`0x01000000`);
+    `V_in = 1000` sats; 1 input spending `HASH256(virtual_prev_tx):0`
+    (`nSequence = 0xffffffff`); 1 output with `value = 0` and
+    `scriptPubKey = OP_RETURN 0x20 <target_pk_hash>`; `nLockTime = 0`.
+  - **Template B (Two-output P2PKH, firmware-tolerant):** `nVersion = 1`
+    (`0x01000000`); `V_in = 20300` sats; 1 input spending
+    `HASH256(virtual_prev_tx):0` (`nSequence = 0xffffffff`); 2 outputs of
+    `10000` sats each (standard ~1.5% / 300-sat fee):
     - `vout[0]`: `P2PKH` paying `target_pk_hash[0..19]` (20 bytes).
     - `vout[1]`: `P2PKH` paying `target_pk_hash[20..31] || (0x00 * 8)` (20 bytes).
     `nLockTime = 0`.
@@ -392,8 +432,9 @@ digest of a deterministic, provably unmineable two-transaction pair
 Both templates sign with `scriptCode = P2PKH(source_pk)` and `value = V_in`.
 Template B exists specifically because many legacy hardware firmwares reject
 100%-fee transactions or sole 0-satoshi `OP_RETURN` outputs. Device validation
-results MUST be recorded in `wallet/hardware-signers.md` before freezing
-`0x02`.
+results—including confirmation that target firmwares accept
+`prev_txid = 0x00 * 32, prev_vout = 0x00000000` inside `virtual_prev_tx`—MUST
+be recorded in `wallet/hardware-signers.md` before freezing `0x02`.
 
 ---
 
@@ -403,9 +444,10 @@ results MUST be recorded in `wallet/hardware-signers.md` before freezing
 
 `OP_CRYPTOCOMMIT` MUST be assigned from the disabled/unassigned opcode space
 (codepoint `TBD_1`), explicitly **excluding** `OP_NOP4`–`OP_NOP10` (which are
-anyone-can-spend prior to activation). Prior to Phase 2 activation, executing
-`OP_CRYPTOCOMMIT` MUST remain consensus-invalid so anchored commitments cannot
-be swept by miners.
+anyone-can-spend prior to activation) as well as `OP_VERIF`/`OP_VERNOTIF`.
+Prior to Phase 2 activation, executing `OP_CRYPTOCOMMIT` MUST remain
+consensus-invalid so anchored commitments cannot be swept by miners while
+remaining standard to create as bare P2S outputs.
 
 Node maintainers and CHIP authors MUST preserve the assigned `TBD_1` byte
 across all intervening upgrades once Phase 1 freezes.
@@ -435,10 +477,12 @@ A valid pre-commitment UTXO MUST satisfy both of the following:
   formula (`3 * (output_size + 148)`), a 43-byte serialized output (`8B value +
   1B len + 34B script`) has a relay dust threshold of `573` satoshis (consensus
   allows any `value >= 0`). Because `sig_payload` does not bind reveal-time
-  change outputs, wallets MUST fund `OP_CRYPTOCOMMIT` outputs strictly at
-  minimal dust (~573–1,000 satoshis) and treat the entire UTXO value as
-  forfeited to miner fees at reveal time. Reveal transaction fees and any new
-  insertion burn (`MIN_MIGRATION_INSERT_BURN`) MUST be funded by a separate
+  change outputs (so a miner observing the reveal could otherwise drop any
+  change output and capture excess UTXO value as fees), wallets MUST fund
+  `OP_CRYPTOCOMMIT` outputs strictly at minimal dust (~573–1,000 satoshis) and
+  treat the entire UTXO value as forfeited to miner fees at reveal time. Reveal
+  transaction fees and any new insertion burn (`MIN_MIGRATION_INSERT_BURN`)
+  MUST be funded by a separate
   signed input at index `k != i`.
 - **Unlinkable funding:** Wallets MUST NOT fund a pre-commitment output by
   spending from an unexposed `P2PKH` or `P2SH` key that the commitment is
@@ -468,14 +512,22 @@ policies finalize:
 3. Keep `staging_secp_pk` strictly confidential—never publish it on-chain,
    never export its parent `xpub` to watch-only wallets, and never reuse it as a
    receiving address.
-4. If a cryptographic breakthrough later occurs (even after standalone
-   `secp256k1` spending is restricted):
+4. Once a terminal PQ policy is active (either proactively or following a
+   cryptographic breakthrough, even after standalone `secp256k1` spending is
+   restricted):
+   - Anchor hop 2 (`staging_secp_pk -> SHA256(pq_pk)`) at height `H2` targeting
+     an active terminal PQ policy (valid because `OP_CRYPTOCOMMIT` is exempt
+     under `SC-5` / `R18`), and allow it to mature (`COMMIT_MATURITY_TICKS =
+     60000`). Hop 2 may be anchored before or alongside revealing hop 1.
    - Reveal hop 1 (`source_pk -> SHA256(staging_secp_pk)`), winning the
      priority ratchet against any post-breakthrough commitment (`H1 < H2`)
      while `staging_secp_pk` remains hidden behind SHA-256.
-   - Immediately anchor hop 2 (`staging_secp_pk -> SHA256(pq_pk)`) targeting an
-     active terminal PQ policy (valid because `OP_CRYPTOCOMMIT` is exempt under
-     `SC-5` / `R18`), wait `COMMIT_MATURITY_TICKS = 60000`, and reveal hop 2.
+   - Reveal hop 2 (`staging_secp_pk -> SHA256(pq_pk)`) at height `H_rev2`.
+     **Anti-front-running invariant:** because hop 1 never discloses
+     `staging_secp_pk`, hop 2 confirms and matures at `H2 < H_rev2` before
+     `staging_secp_pk` ever appears on-chain; even a real-time CRQC deriving
+     `staging_secp_pk`'s private key from the hop-2 reveal can only create a
+     strictly lower-priority commitment (`H_adv >= H_rev2 > H2`).
    - Once the applicable challenge periods for the chain complete, spend via
      `source_pk -> staging_secp_pk -> pq_pk`.
 
@@ -489,10 +541,10 @@ all of the following gates are completed:
 1. **Opcode byte assigned:** Exact codepoint `TBD_1` reserved for
    `OP_CRYPTOCOMMIT` with consensus across major BCH node implementations
    (BCHN, Knuth, peers) and bare-P2S relay verified across implementations.
-2. **Domain-separation & signing modes finalized:** Mainnet/testnet domain-tag
-   decision resolved; `sig_mode = 0x00`, `0x01`, and (if retained) a single
-   `0x02` virtual-transaction template frozen with published device test
-   results in `wallet/hardware-signers.md`.
+2. **Domain-separation & signing modes frozen:** Mainnet/non-mainnet domain
+   tags ratified; `sig_mode = 0x00`, `0x01`, and (if retained) a single `0x02`
+   virtual-transaction template frozen with published device test results in
+   `wallet/hardware-signers.md`.
 3. **Wallet derivation & recovery finalized:** `wallet/derivation.md` and
    `wallet/recovery.md` complete, covering both seed-recoverable and
    backup-recoverable profiles, staging-key confidentiality, and encrypted
@@ -505,6 +557,7 @@ all of the following gates are completed:
    - `sig_mode = 0x01` (headers `27..34`, high-S, and rejected SegWit headers),
    - `sig_mode = 0x02` (complete serialized `virtual_prev_tx`, `virtual_tx`,
      BIP-143 sighash, and `sigma`),
+   - Mainnet vs. non-mainnet (`BCH-TEST-*`) domain-separation vectors across all retained `sig_mode` values,
    - Negative cases (`target_pk_hash == SHA256(source_pk)`, invalid `sig_mode`,
      `0x01`/`0x02` paired with non-`secp256k1`, non-minimal `CompactSize`), and
    - Priority ordering tie-breakers (`commit_height`, CTOR `commit_txid`,
