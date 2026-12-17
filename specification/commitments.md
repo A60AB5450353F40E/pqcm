@@ -49,7 +49,7 @@ what it does not**. The ten clauses below define that semantic contract.
 ### SC-1. Scope of Migration Identity
 
 An advance commitment applies to a single **migration identity**, defined as
-`source_pk_hash = SHA256(source_pk)`, where `source_pk` is the exact complete
+`source_pk_hash = SHA384(source_pk)`, where `source_pk` is the exact complete
 serialized public-key element supplied to a covered signature operation
 (`OP_CHECKSIG`, `OP_CHECKMULTISIG`, `OP_CHECKDATASIG`, and their `VERIFY`
 variants).
@@ -67,7 +67,7 @@ By signing and anchoring a valid commitment for `(source_pk, target_pk_hash)`,
 the signing authority of `source_pk` authorizes future consensus migration
 rules—once activated and once the commitment is revealed and eligible—to
 substitute the authorization policy of `target_pk` (where
-`SHA256(target_pk) == target_pk_hash`) wherever `source_pk` is evaluated by a
+`SHA384(target_pk) == target_pk_hash`) wherever `source_pk` is evaluated by a
 covered signature operation.
 
 - Revealing a commitment does **not** transfer BCH or CashTokens and does not
@@ -75,14 +75,24 @@ covered signature operation.
 - The replacement authority applies to both existing and subsequently created
   outputs referencing `source_pk`, subject to all remaining script conditions
   and timelocks on those outputs.
+- **Explicit authorization intent:** A valid migration signature constitutes
+  authorization of a potentially permanent replacement of signing authority,
+  not merely proof of possession of `source_pk`. Wallets and signing devices
+  MUST treat migration authorization as a distinct high-impact operation.
+  Cryptographic domain separation prevents accidental ambiguity between
+  independently domain-separated protocols, but does not protect against
+  unrestricted signing interfaces capable of issuing signatures over arbitrary
+  attacker-selected messages or digests (such as unconstrained
+  `OP_CHECKDATASIG` oracles).
 
 ### SC-3. Meaning of Historical Priority
 
-Each valid commitment output confirmed on the Bitcoin Cash blockchain acquires
-an immutable priority tuple determined by its creation outpoint:
+Each valid commitment output `O = (commit_txid, commit_vout)` confirmed on the
+Bitcoin Cash blockchain acquires an immutable priority tuple determined by its
+creation outpoint:
 
 ```text
-Priority(C) = (commit_height, commit_txid, commit_vout)
+Priority(O) = (commit_height, commit_txid, commit_vout)
 ```
 
 where `commit_height` is the raw block height of the block containing the
@@ -92,8 +102,13 @@ lexicographical ascending order of the standard RPC display-hex string, i.e.,
 comparing raw 32-byte `HASH256` bytes from index `31` down to `0`), and
 `commit_vout` is the output index.
 
-- Commitment `A` has strictly higher priority than commitment `B` (`A < B`) iff
-  `Priority(A) < Priority(B)` lexicographically.
+- Commitment output `A` has strictly higher priority than commitment output `B`
+  (`A < B`) iff `Priority(A) < Priority(B)` lexicographically.
+- Multiple commitment outputs MAY contain the same commitment digest `C`. Each
+  such output independently acquires its own priority and maturity. Copying a
+  commitment digest does not confer knowledge of its opening or alter the
+  authorized migration target. Wallet discovery MUST return all matching
+  commitment outputs rather than selecting an arbitrary match.
 - Raw block height establishes chronological ordering; target-time durations
   (such as commitment maturity and challenge windows) are evaluated separately
   in `CHIP-2025-03` ticks.
@@ -129,19 +144,24 @@ protected funds.
 
 ### SC-6. Confidential Intermediate ("Staging") Keys
 
-A commitment MAY target `target_pk_hash = SHA256(staging_pk)` where
+A commitment MAY target `target_pk_hash = SHA384(staging_pk)` where
 `staging_pk` is a fresh, never-exposed public key of a currently standard
 scheme (such as `secp256k1`) rather than a finalized post-quantum key.
 
-- Because `staging_pk` is hidden behind SHA-256 at both commit time and reveal
+- Because `staging_pk` is hidden behind SHA-384 at both commit time and reveal
   time, and `OP_CRYPTOCOMMIT` remains exempt from scheme deprecation (`SC-5`),
   a holder can later anchor a second commitment `staging_pk -> pq_pk` targeting
   any active post-quantum authorization policy.
 - **Confidentiality invariant:** A staging key provides scheme-independent
-  quantum preparation only while `staging_pk` remains undisclosed. Wallets MUST
-  treat staging keys as confidential cryptographic material (hardened
-  derivation, excluded from watch-only `xpub` exports, never reused as ordinary
-  receiving addresses).
+  quantum preparation only while its public key remains computationally
+  undisclosed. Until the onward commitment has confirmed and matured, wallets
+  MUST treat the staging public key, its private key, and any derivation
+  material or signing transcripts sufficient to reconstruct that public key
+  (including extended public keys, descriptors, recoverable signatures,
+  external proof-of-possession transcripts, and telemetry) as confidential
+  cryptographic material. Staging keys MUST NOT be included in ordinary
+  watch-only exports, reused as receiving addresses, or exposed through
+  external proof-of-possession or signing workflows.
 
 ### SC-7. Independence of Compound Authorization Identities
 
@@ -174,16 +194,24 @@ domain separation distinguishing mainnet (`"BCH-CRYPTO-MIGRATE-v1"` and
 ### SC-9. Required Recovery Material
 
 Because the on-chain commitment `C` hashes the exact serialized byte string
-`sig_payload`, exercising a commitment later requires reconstructing the
-**exact byte tuple**:
+`sig_payload`, revealing a commitment later requires reconstructing the **exact
+byte tuple**:
 
 ```text
 (source_pk, secret, target_pk_hash, sig_payload)
 ```
 
-together with control of the private key material corresponding to `target_pk`.
 Semantic equivalence of a re-generated signature is **not** sufficient.
 
+- **Separation of reveal and spending authority:** Possession of the target
+  private key is not independently required to publish a valid reveal (enabling
+  delegated publication, third-party fee sponsorship, and offline terminal
+  keys). Successful recovery of spending authority additionally requires
+  control of the applicable terminal authorization policy, or sufficient
+  recovery material to establish a valid onward migration to such a policy.
+- **Confidentiality of unrevealed preimages:** Wallets MUST treat unrevealed
+  commitment preimages as confidential because their disclosure permits third
+  parties to trigger migration and its associated liquidity interruption.
 - Wallets MUST adhere to either the **seed-recoverable profile** (standardized
   hardened derivation and verified byte-identical deterministic signing) or the
   **backup-recoverable profile** (standardized encrypted backup of the exact
@@ -223,6 +251,7 @@ Bitcoin Cash network:
 - `varbytes(x)`: `CompactSize(len(x)) || x`, where `len(x)` is the byte length
   of byte string `x`.
 - `SHA256(x)`: Single SHA-256 digest (32 bytes).
+- `SHA384(x)`: Single SHA-384 digest (48 bytes).
 - `HASH256(x)`: Double SHA-256 digest, `SHA256(SHA256(x))` (32 bytes).
 - `||`: Byte-string concatenation.
 - ASCII domain strings are encoded as exact UTF-8/ASCII bytes without null
@@ -250,18 +279,18 @@ A commitment is constructed locally from four components:
    `target_pk_hash`. For HD wallets, `secret` MUST be derived from a dedicated
    hardened path (`wallet/derivation.md`), never from a non-hardened `xpriv`
    combined with a child key.
-3. **`target_pk_hash`** (exact 32 bytes): `SHA256(target_pk)`, where
+3. **`target_pk_hash`** (exact 48 bytes): `SHA384(target_pk)`, where
    `target_pk` is the serialized replacement public-key element.
-   - MUST satisfy `target_pk_hash != SHA256(source_pk)` (preventing self-loop
+   - MUST satisfy `target_pk_hash != SHA384(source_pk)` (preventing self-loop
      bricking at reveal time).
    - *Wallet safety warning:* Because `target_pk` itself is not disclosed at
      commit time or reveal time, committing a corrupted `target_pk_hash` will
      silently brick recovery once revealed. Wallets MUST derive `target_pk`
      deterministically or verify possession of `target_pk` locally before
      signing `m`.
-4. **`sig_payload`** (byte string, `len >= 1`): `sig_mode || sigma`, where
-   `sig_mode` is a 1-byte consensus mode selector and `sigma` is a valid
-   signature produced by the signing authority of `source_pk` according to
+4. **`sig_payload`** (byte string, `len >= 2`): `sig_mode || sigma`, where
+   `sig_mode` is a 1-byte consensus mode selector and `sigma` is a non-empty
+   valid signature produced by the signing authority of `source_pk` according to
    [Section 4](#4-candidate-signing-modes-sig_mode).
 
 ### 3.3 Domain-Separated Digests
@@ -275,7 +304,10 @@ network is Bitcoin Cash mainnet or any non-mainnet test network (`testnet3`,
 | Mainnet | BCH-CRYPTO-MIGRATE-v1 | BCH-CRYPTO-COMMIT-v1 |
 | Non-mainnet (testnet / chipnet / regtest) | BCH-TEST-CRYPTO-MIGRATE-v1 | BCH-TEST-CRYPTO-COMMIT-v1 |
 
-Compute the 32-byte migration message digest `m` and the 32-byte on-chain
+Non-mainnet networks share a single testing domain; this specification does not
+provide replay separation between individual non-mainnet networks.
+
+Compute the 32-byte migration message digest `m` and the 48-byte on-chain
 commitment hash `C` (note that `m` is computed identically for all `sig_mode`
 values):
 
@@ -289,7 +321,7 @@ m = SHA256(
 
 sig_payload = sig_mode || sigma
 
-C = SHA256(
+C = SHA384(
       COMMIT_TAG
    || varbytes(source_pk)
    || secret
@@ -297,6 +329,41 @@ C = SHA256(
    || varbytes(sig_payload)
 )
 ```
+
+### 3.4 Hash Function Selection and Long-Term Security
+
+PQKM uses SHA-384 for historical commitment digests (`C`) and migration
+identities (`source_pk_hash`, `target_pk_hash`), and SHA-256 for the
+signature-message digest (`m`).
+
+- **Eliminating historical bottlenecks:** Advance commitments may be published
+  decades before migration becomes necessary. Their original cryptographic
+  binding cannot subsequently be strengthened without publishing a new
+  commitment and forfeiting the original historical priority. Selecting SHA-384
+  for both `C` and `target_pk_hash` ensures early commitments do not become a
+  256-bit security bottleneck if Bitcoin Cash adopts wider hashes before
+  migration is needed. Migration identities (`source_pk_hash`) use the same
+  48-byte width to allow uniform comparison and successive remigration without
+  hash-width conversion.
+- **Quantum security margins:** Under idealized generic quantum algorithms,
+  SHA-384 provides approximately 192 bits of single-target preimage resistance
+  and 128 bits of collision resistance, leaving ample margin even under
+  multi-target search across large populations of anonymous historical
+  commitments. These estimates describe generic hash-function security margins
+  and do not constitute an end-to-end security rating for the protocol.
+- **Retention of SHA-256 for `m`:** Retaining a 32-byte `m` preserves direct
+  compatibility with existing `secp256k1` signing interfaces, hardware
+  firmwares, and `CHIP-2026-06` data signatures. Because `C` independently
+  binds `(source_pk, secret, target_pk_hash, sig_payload)` under SHA-384—and
+  wallets generate `secret` locally rather than accepting attacker-chosen
+  blinding secrets—the long-term historical binding of `C` does not rely solely
+  on `m`.
+- **Digest width vs. hash-family agility:** Generic quantum search advantages
+  motivate widening the SHA-2 digest without requiring replacement of the SHA-2
+  family. Only structural cryptanalytic weakness against SHA-2 would warrant
+  replacing the underlying hash family in a future versioned commitment format.
+  No general-purpose `OP_SHA384` script opcode is required; `OP_CRYPTOCOMMIT`
+  evaluates SHA-384 internally.
 
 ---
 
@@ -332,7 +399,7 @@ pre-hash** and **no trailing sighash-type byte**:
     `m`, with high-S permitted (`LOW_S` not enforced).
   - *Implementer note:* ECDSA signers emitting `0x00` SHOULD verify that the
     resulting DER signature does not happen to have `len(sigma) == 64` (which
-    consensus dispatches as Schnorr; probability `~2^-47`), retrying with a
+    consensus dispatches as Schnorr; a rare encoding collision), retrying with a
     documented deterministic counter or preferring Schnorr.
 - **`CHIP-2026-06` atomic or compound keys:**
   - Verified using the scheme's canonical data-signature encoding (`CHIP-2026-06`
@@ -386,22 +453,23 @@ Permitted only when `source_pk` is a `STRICTENC` 33-byte or 65-byte
 HSMs that lack `signmessage` but can sign BCH `SIGHASH_ALL | SIGHASH_FORKID`
 (`0x41`) P2PKH transactions while authenticating `HASH256(prev_tx)`.
 
-`sigma` MUST be non-empty and end with trailing sighash byte `0x41`
-(`SIGHASH_ALL | SIGHASH_FORKID`); any empty `sigma` or other trailing byte MUST
-be rejected. Let `raw_sig = sigma[0 .. len(sigma) - 2]`. If
+`sigma` MUST satisfy `len(sigma) >= 2` and end with trailing sighash byte
+`0x41` (`SIGHASH_ALL | SIGHASH_FORKID`); any shorter `sigma` or other trailing
+byte MUST be rejected. Let `raw_sig = sigma[0 .. len(sigma) - 2]`. If
 `len(raw_sig) == 64` (`len(sigma) == 65`), `raw_sig` is verified as a BCH
 Schnorr signature; otherwise it is verified as a BIP-66 strict DER ECDSA
 signature with high-S permitted (as in `0x00`, ECDSA signers SHOULD avoid
 64-byte DER encodings). `raw_sig` verifies the BIP-143
-`SIGHASH_ALL | SIGHASH_FORKID` digest of a deterministic, provably unmineable
-two-transaction pair `(virtual_prev_tx, virtual_tx)` reconstructed at reveal
-time from `(source_pk, m, target_pk_hash)`:
+`SIGHASH_ALL | SIGHASH_FORKID` digest of a deterministic, computationally
+unmineable two-transaction pair `(virtual_prev_tx, virtual_tx)` reconstructed
+at reveal time from `(source_pk, m, target_pk_hash)`:
 
 - **`virtual_prev_tx` (common structure):**
   - `nVersion = 1` (`0x01000000`)
-  - 1 input: `prev_txid = 0x00 * 32`, `prev_vout = 0x00000000` (neither a valid
-    regular outpoint nor a coinbase `0xffffffff`, so provably unmineable on BCH
-    and BTC), `scriptSig = pushdata(MIGRATE_TAG || m)` — a single direct
+  - 1 input: `prev_txid = 0x00 * 32`, `prev_vout = 0x00000000` (distinct from
+    the coinbase null outpoint `0xffffffff` and computationally unmineable on
+    BCH and BTC under `HASH256` preimage resistance),
+    `scriptSig = pushdata(MIGRATE_TAG || m)` — a single direct
     push-data opcode `(len(MIGRATE_TAG) + 32)` followed by `MIGRATE_TAG || m`
     (`0x35 || "BCH-CRYPTO-MIGRATE-v1" || m`, 54 bytes / `CompactSize` `0x36` on
     mainnet; `0x3a || "BCH-TEST-CRYPTO-MIGRATE-v1" || m`, 59 bytes /
@@ -417,24 +485,31 @@ time from `(source_pk, m, target_pk_hash)`:
 
 - **`virtual_tx` — Two Experimental Templates (exactly one—or neither—to be
   frozen prior to Phase 1):**
+  For unsigned serialization, `virtual_tx.vin[0].scriptSig` is empty (`0x00`).
   - **Template A (`OP_RETURN`, minimal):** `nVersion = 1` (`0x01000000`);
     `V_in = 1000` sats; 1 input spending `HASH256(virtual_prev_tx):0`
     (`nSequence = 0xffffffff`); 1 output with `value = 0` and
-    `scriptPubKey = OP_RETURN 0x20 <target_pk_hash>`; `nLockTime = 0`.
-  - **Template B (Two-output P2PKH, firmware-tolerant):** `nVersion = 1`
-    (`0x01000000`); `V_in = 20300` sats; 1 input spending
-    `HASH256(virtual_prev_tx):0` (`nSequence = 0xffffffff`); 2 outputs of
-    `10000` sats each (standard ~1.5% / 300-sat fee):
+    `scriptPubKey = OP_RETURN 0x30 <48-byte target_pk_hash>`; `nLockTime = 0`.
+  - **Template B (Three-output P2PKH, firmware-tolerant):** `nVersion = 1`
+    (`0x01000000`); `V_in = 30400` sats; 1 input spending
+    `HASH256(virtual_prev_tx):0` (`nSequence = 0xffffffff`); 3 outputs of
+    `10000` sats each (standard ~1.3% / 400-sat fee):
     - `vout[0]`: `P2PKH` paying `target_pk_hash[0..19]` (20 bytes).
-    - `vout[1]`: `P2PKH` paying `target_pk_hash[20..31] || (0x00 * 8)` (20 bytes).
+    - `vout[1]`: `P2PKH` paying `target_pk_hash[20..39]` (20 bytes).
+    - `vout[2]`: `P2PKH` paying `target_pk_hash[40..47] || (0x00 * 12)` (20 bytes).
     `nLockTime = 0`.
 
 Both templates sign with `scriptCode = P2PKH(source_pk)` and `value = V_in`.
 Template B exists specifically because many legacy hardware firmwares reject
 100%-fee transactions or sole 0-satoshi `OP_RETURN` outputs. Device validation
 results—including confirmation that target firmwares accept
-`prev_txid = 0x00 * 32, prev_vout = 0x00000000` inside `virtual_prev_tx`—MUST
-be recorded in `wallet/hardware-signers.md` before freezing `0x02`.
+`prev_txid = 0x00 * 32, prev_vout = 0x00000000` inside `virtual_prev_tx`, what
+authorization prompt is displayed to the user, whether migration intent and
+target binding can be verified independently of an untrusted host, and whether
+deterministic recovery holds—MUST be recorded in `wallet/hardware-signers.md`
+before freezing `0x02`. Neither template is guaranteed to qualify for Phase 1
+even if cryptographically accepted by target firmwares; `sig_mode = 0x02` MAY
+be omitted from Phase 1 if informed-authorization criteria are not satisfied.
 
 ---
 
@@ -457,33 +532,36 @@ across all intervening upgrades once Phase 1 freezes.
 A valid pre-commitment UTXO MUST satisfy both of the following:
 
 1. **No CashTokens:** `token_data == none`.
-2. **Exact 34-byte bare P2S locking bytecode:**
+2. **Exact 50-byte bare P2S locking bytecode:**
 
 ```text
-0x20 <32-byte C> OP_CRYPTOCOMMIT
+0x30 <48-byte C> OP_CRYPTOCOMMIT
 ```
 
-- Under `CHIP-2024-12` (P2S, active since May 2026), 34-byte bare P2S outputs
-  are standard to relay and mine without any consensus upgrade.
+- Under `CHIP-2024-12` (P2S, active since May 2026), 50-byte bare P2S outputs
+  are standard to relay and mine without any consensus upgrade (well within the
+  201-byte bare P2S standardness limit).
 - Because the locking script does not begin with `OP_RETURN`, full nodes insert
   the output into the UTXO set (`chainstate`) with its exact creation height
-  `Coin::nHeight`, establishing `Priority(C)` (`SC-3`) automatically.
+  `Coin::nHeight`, establishing `Priority(O)` (`SC-3`) automatically.
 - No restrictions are imposed on the creating transaction's other inputs or
   outputs; a single transaction MAY anchor multiple commitments.
 
 ### 5.3 Funding, Privacy, and Multiple-Commitment Rules
 
 - **Minimal dust funding (anti-MEV rule):** At BCH's standard 1 sat/byte dust
-  formula (`3 * (output_size + 148)`), a 43-byte serialized output (`8B value +
-  1B len + 34B script`) has a relay dust threshold of `573` satoshis (consensus
-  allows any `value >= 0`). Because `sig_payload` does not bind reveal-time
-  change outputs (so a miner observing the reveal could otherwise drop any
-  change output and capture excess UTXO value as fees), wallets MUST fund
-  `OP_CRYPTOCOMMIT` outputs strictly at minimal dust (~573–1,000 satoshis) and
-  treat the entire UTXO value as forfeited to miner fees at reveal time. Reveal
-  transaction fees and any new insertion burn (`MIN_MIGRATION_INSERT_BURN`)
-  MUST be funded by a separate
-  signed input at index `k != i`.
+  formula (`3 * (output_size + 148)`), a 59-byte serialized output (`8B value +
+  1B len + 50B script`) has a relay dust threshold of `621` satoshis (consensus
+  allows any `value >= 0`). Because `sig_payload` does not bind
+  reveal-transaction outputs, a miner observing a broadcast reveal transaction
+  can discard the user's separately signed fee input and construct a standalone
+  reveal transaction that spends the unencumbered `OP_CRYPTOCOMMIT` UTXO
+  directly to fees (after satisfying any insertion burn). Wallets MUST
+  therefore fund `OP_CRYPTOCOMMIT` outputs at the minimum relay dust threshold
+  (and MUST NOT exceed a small wallet cap such as `1,000` satoshis), treating
+  the entire UTXO value as forfeited at reveal time. Reveal transaction fees
+  and any new insertion burn (`MIN_MIGRATION_INSERT_BURN`) MUST be funded by a
+  separate signed input at index `k != i`.
 - **Unlinkable funding:** Wallets MUST NOT fund a pre-commitment output by
   spending from an unexposed `P2PKH` or `P2SH` key that the commitment is
   meant to protect, as doing so exposes `source_pk` on-chain and breaks
@@ -507,27 +585,32 @@ policies finalize:
 1. Derive a confidential, single-purpose `staging_secp_pk` and 32-byte `secret`
    under the dedicated hardened namespace defined in `wallet/derivation.md`
    (coordinating with `m/20561'`).
-2. Compute `target_pk_hash = SHA256(staging_secp_pk)` and anchor the 34-byte
-   `OP_CRYPTOCOMMIT` output (`Priority = H1`).
-3. Keep `staging_secp_pk` strictly confidential—never publish it on-chain,
-   never export its parent `xpub` to watch-only wallets, and never reuse it as a
-   receiving address.
+2. Compute `target_pk_hash = SHA384(staging_secp_pk)` and anchor the 50-byte
+   `OP_CRYPTOCOMMIT` output (`commit_height = H1`).
+3. Keep `staging_secp_pk` strictly confidential until its onward commitment has
+   confirmed and matured—do not publish it on-chain, export its parent `xpub`
+   to watch-only wallets, reuse it as a receiving address, or disclose signing
+   transcripts from which it can be recovered (`SC-6`).
 4. Once a terminal PQ policy is active (either proactively or following a
    cryptographic breakthrough, even after standalone `secp256k1` spending is
    restricted):
-   - Anchor hop 2 (`staging_secp_pk -> SHA256(pq_pk)`) at height `H2` targeting
+   - Anchor hop 2 (`staging_secp_pk -> SHA384(pq_pk)`) at height `H2` targeting
      an active terminal PQ policy (valid because `OP_CRYPTOCOMMIT` is exempt
      under `SC-5` / `R18`), and allow it to mature (`COMMIT_MATURITY_TICKS =
      60000`). Hop 2 may be anchored before or alongside revealing hop 1.
-   - Reveal hop 1 (`source_pk -> SHA256(staging_secp_pk)`), winning the
-     priority ratchet against any post-breakthrough commitment (`H1 < H2`)
-     while `staging_secp_pk` remains hidden behind SHA-256.
-   - Reveal hop 2 (`staging_secp_pk -> SHA256(pq_pk)`) at height `H_rev2`.
-     **Anti-front-running invariant:** because hop 1 never discloses
-     `staging_secp_pk`, hop 2 confirms and matures at `H2 < H_rev2` before
-     `staging_secp_pk` ever appears on-chain; even a real-time CRQC deriving
-     `staging_secp_pk`'s private key from the hop-2 reveal can only create a
-     strictly lower-priority commitment (`H_adv >= H_rev2 > H2`).
+   - Reveal hop 1 (`source_pk -> SHA384(staging_secp_pk)`), winning the
+     priority ratchet against any post-breakthrough competing commitment
+     (`H1 < H_adv_1`) while `staging_secp_pk` remains hidden behind SHA-384.
+   - Reveal hop 2 (`staging_secp_pk -> SHA384(pq_pk)`) only after the hop-2
+     commitment has confirmed and matured.
+     **Anti-front-running invariant:** Hop 1 discloses only
+     `SHA384(staging_secp_pk)`. Provided `staging_secp_pk` remains confidential
+     until the hop-2 commitment has matured, any competing commitment
+     constructed from information disclosed by the hop-2 reveal (including
+     mempool observation prior to reveal confirmation) necessarily has strictly
+     lower historical priority (`H_adv_2 > H2`), even if the competing
+     commitment confirms before the honest hop-2 reveal. This property is
+     subject to the stated reorganization and confidentiality assumptions.
    - Once the applicable challenge periods for the chain complete, spend via
      `source_pk -> staging_secp_pk -> pq_pk`.
 
@@ -544,7 +627,9 @@ all of the following gates are completed:
 2. **Domain-separation & signing modes frozen:** Mainnet/non-mainnet domain
    tags ratified; `sig_mode = 0x00`, `0x01`, and (if retained) a single `0x02`
    virtual-transaction template frozen with published device test results in
-   `wallet/hardware-signers.md`.
+   `wallet/hardware-signers.md` covering cryptographic validity, deterministic
+   recovery, on-device authorization visibility, and untrusted-host assumptions
+   (with explicit option to omit `0x02` if no template qualifies).
 3. **Wallet derivation & recovery finalized:** `wallet/derivation.md` and
    `wallet/recovery.md` complete, covering both seed-recoverable and
    backup-recoverable profiles, staging-key confidentiality, and encrypted
@@ -554,16 +639,25 @@ all of the following gates are completed:
    - Compressed (33B) and uncompressed (65B) `secp256k1` `source_pk`,
    - `CHIP-2026-06` compressed (66B) and uncompressed (98B) compound `source_pk`,
    - `sig_mode = 0x00` (Schnorr, low-S DER, high-S DER, and hybrid),
-   - `sig_mode = 0x01` (headers `27..34`, high-S, and rejected SegWit headers),
-   - `sig_mode = 0x02` (complete serialized `virtual_prev_tx`, `virtual_tx`,
-     BIP-143 sighash, and `sigma`),
-   - Mainnet vs. non-mainnet (`BCH-TEST-*`) domain-separation vectors across all retained `sig_mode` values,
-   - Negative cases (`target_pk_hash == SHA256(source_pk)`, invalid `sig_mode`,
-     `0x01`/`0x02` paired with non-`secp256k1`, non-minimal `CompactSize`), and
-   - Priority ordering tie-breakers (`commit_height`, CTOR `commit_txid`,
-     `commit_vout`).
+   - Distinct encodings of the same `secp256k1` curve point confirming distinct
+     `source_pk_hash` identities,
+   - `sig_mode = 0x00` edge cases (64-byte DER retry handling, high-S
+     preservation),
+   - `sig_mode = 0x01` (header parsing across `27..34`, compression-flag
+     mismatch rejection, high-S, and rejected SegWit headers),
+   - `sig_mode = 0x02` (if retained: exact unsigned `virtual_tx` serialization,
+     `virtual_prev_tx`, BIP-143 sighash, `sigma`, and invalid version/sequence/
+     output-order rejections),
+   - Mainnet vs. non-mainnet (`BCH-TEST-*`) domain-separation vectors and
+     cross-network rejection tests across all retained `sig_mode` values,
+   - Negative cases (`target_pk_hash == SHA384(source_pk)`, invalid `sig_mode`,
+     empty `sigma`, `0x01`/`0x02` paired with non-`secp256k1`, non-minimal
+     `CompactSize`),
+   - Duplicate digest `C` across multiple outputs/heights and priority ordering
+     tie-breakers (`commit_height`, CTOR `commit_txid`, `commit_vout`), and
+   - Staging-key mempool-disclosure ordering (`H2 < H_adv < H_rev2`).
    Every vector MUST publish intermediate values (`m`, `sig_payload`, `C`, and
-   exact 34-byte `scriptPubKey`).
+   exact 50-byte `scriptPubKey`).
 5. **Cross-wallet restoration demonstrated:** At least two independent wallet
    implementations pass end-to-end creation, indexed discovery, preimage
    reconstruction, and `target_pk` control tests for both recovery profiles.
