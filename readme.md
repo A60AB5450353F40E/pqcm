@@ -21,6 +21,13 @@
 > does not constitute advance acceptance of the consensus mechanisms specified
 > here.
 
+> **Draft status — do not create real commitments yet:** This document
+> describes a candidate architecture under active research. The modular
+> specifications, consensus constants, interoperability tests, and reference
+> implementations are incomplete. No commitment format or opcode assignment is
+> finalized. Users should not create real advance commitments in reliance on
+> this draft.
+
 ## Summary
 
 This CHIP specifies a consensus-level mechanism for replacing the signing
@@ -59,27 +66,29 @@ script's remaining spending conditions.
 
 Migration eligibility remains open **indefinitely**. The protocol imposes no
 universal migration deadline, requires no consensus determination of when a
-cryptographic breakthrough occurred, and supports **unbounded lifetime
-remigration** (bounded per transaction by serialized-size density rather than
-an arbitrary lifetime hop cap). Completed spends are not retrospectively
-reversible through subsequent migration claims.
+cryptographic breakthrough occurred, and seeks to support indefinite successive
+remigration without a fixed lifetime hop limit. The current candidate
+resolution mechanism bounds validation work through transaction-size-dependent
+resource accounting; ensuring continued spendability independently of
+accumulated migration depth remains an explicit design requirement. Completed
+spends are not retrospectively reversible through subsequent migration claims.
 
 The specification is organized into three modular layers that may be reviewed
 independently or factored into companion CHIPs:
 
 1. **Authenticated advance commitments & wallet recovery** (Phase 1 / PQR Steps
-   3–4): 34-byte bare P2S commitments, confidential intermediate recovery
-   ("staging") keys, multi-device signing candidates, and seed-/backup-based
-   recovery profiles.
+   3–4): outputs with 34-byte bare P2S locking bytecode, confidential
+   intermediate recovery ("staging") keys, multi-device signing candidates, and
+   seed-/backup-based recovery profiles.
 2. **Consensus migration state & priority arbitration** (core PQKM): persistent
    single-hop `migrations_db` index, block-start snapshot semantics,
-   `CHIP-2025-03` tick-normalized maturity and challenge windows, and `O(1)`
-   40-byte path aggregates.
+   `CHIP-2025-03` tick-normalized maturity and challenge windows, and
+   fixed-size, 40-byte eligibility aggregates.
 3. **Supplementary authorization & generalized transaction envelope**
    (companion-CHIP candidate): an `outer_version = 5` Merkle-root transaction
-   envelope enclosing an unmodified v1/v2 legacy body, supporting both
-   canonical zero placeholders and preserved legacy signature bytes alongside
-   plain detached PQ witnesses.
+   envelope enclosing a legacy body using the existing v1/v2 serialization,
+   supporting both canonical zero placeholders and preserved legacy signature
+   bytes alongside plain detached PQ witnesses.
 
 ## Motivation
 
@@ -130,6 +139,7 @@ This specification is evaluated against the following normative requirements:
 | R15 | Lifetime remigration depth is unbounded by arbitrary protocol policy |
 | R16 | Completed spends cannot be retrospectively reversed by later migration reveals |
 | R17 | Additional cryptographic evidence may expand recovery options without eliminating baseline recovery |
+| R18 | Historical commitment authentication remains independently evaluable after ordinary source-key authorization has been migrated or restricted |
 
 ## Threat Model
 
@@ -160,6 +170,19 @@ Because RIPEMD-160 offers only ~80-bit quantum preimage resistance under
 Grover's algorithm, all commitment digests and `migrations_db` keys in this
 specification use SHA-256 exclusively.
 
+### Liveness and Operational Assumptions
+
+The availability of a migration or challenge mechanism does not guarantee that
+a holder will successfully exercise it. Effective recovery requires that the
+holder retains the necessary recovery material, can construct and fund the
+required transactions, can discover relevant competing claims, and can obtain
+transaction confirmation within the applicable period.
+
+PQKM assumes continued network operation and sufficient transaction inclusion
+opportunities. It does not guarantee timely inclusion under prolonged
+censorship, network partition, extreme congestion, or loss of access to
+required signing infrastructure.
+
 ## Protocol Overview and Architectural Decisions
 
 ### 1. What Is Migrated: Indivisible Public-Key Elements
@@ -176,6 +199,11 @@ public-key element**, not individual UTXOs or addresses:
   component has no effect on compound identities containing that component, and
   vice versa. Authorizing a commitment for a compound identity MUST satisfy its
   complete original authorization policy (e.g., both legs of an `AND` hybrid).
+- **Exposure vs. identity:** Distinct serialized public-key elements remain
+  distinct migration identities even when they share underlying cryptographic
+  key material (for example, compressed and uncompressed encodings of the same
+  `secp256k1` point). Wallets are responsible for identifying all affected
+  migration identities when evaluating exposure or preparing recovery.
 - **Scope of effect:** Once eligible, a migration applies to existing and
   subsequently created outputs referencing `source_pk`, wherever `source_pk` is
   evaluated by a covered signature operation. Receiving funds to an address
@@ -185,26 +213,30 @@ public-key element**, not individual UTXOs or addresses:
 
 ### 2. Advance Commitments and Wallet Recovery (Phase 1)
 
-Users anchor pre-commitments as tokenless 34-byte bare P2S outputs (standard
-under [CHIP-2024-12](https://bitcoincashresearch.org/t/chip-2024-12-p2s-pay-to-script/1451)):
+Users anchor pre-commitments as tokenless outputs with 34-byte bare P2S locking
+bytecode (standard under [CHIP-2024-12](https://bitcoincashresearch.org/t/chip-2024-12-p2s-pay-to-script/1451)):
 
 ```text
 0x20 <32-byte C> OP_CRYPTOCOMMIT
 ```
 
-where `OP_CRYPTOCOMMIT` is a reserved disabled/unassigned opcode (not
-`OP_NOP4`–`OP_NOP10`), ensuring pre-activation outputs are unspendable while
-recording their immutable creation height in the UTXO set.
+where `OP_CRYPTOCOMMIT` is a proposed reservation of a currently
+disabled/unassigned opcode (not `OP_NOP4`–`OP_NOP10`), ensuring pre-activation
+outputs are unspendable while recording their immutable creation height in the
+UTXO set.
 
 To prevent pre-compromise commitment squatting, `C` binds a domain-separated
-signature payload `sig_payload = sig_mode || sigma` produced by `source_pk`:
+signature payload `sig_payload = sig_mode || sigma` produced by the signing
+authority corresponding to `source_pk`:
 
 ```text
 m = SHA256("BCH-CRYPTO-MIGRATE-v1" || varbytes(source_pk) || secret || target_pk_hash)
 C = SHA256("BCH-CRYPTO-COMMIT-v1"  || varbytes(source_pk) || secret || target_pk_hash || varbytes(sig_payload))
 ```
 
-with `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
+where `varbytes(x)` denotes canonical minimal `CompactSize(|x|) || x`, `secret`
+is a 32-byte high-entropy secret known only to the holder, and
+`target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
 
 - **Confidential staging keys (scheme-independent preparation):** Holders may
   commit `source_pk -> SHA256(staging_secp_pk)` using a fresh, confidential
@@ -228,17 +260,22 @@ with `target_pk_hash = SHA256(target_pk) != SHA256(source_pk)`.
       `SIGHASH_ALL | SIGHASH_FORKID` signature over a deterministic unmineable
       `virtual_prev_tx -> virtual_tx` pair (exact template to be frozen only
       after device firmware testing).
-- **Two normative recovery profiles:** Because `C` commits to the exact byte
-  encoding of `sig_payload`, semantic signature equivalence is insufficient for
-  recovery. The Phase 1 wallet specification defines both:
+- **Two proposed wallet recovery profiles:** Because `C` commits to the exact
+  byte encoding of `sig_payload`, semantic signature equivalence is
+  insufficient for recovery. The Phase 1 wallet specification defines both:
     - **Seed-recoverable profile:** Standardized hardened derivation,
       byte-identical deterministic signing, and deterministic `C` recomputation
-      (enabling `O(1)` UTXO discovery by scripthash lookup from seed alone),
+      (enabling direct indexed lookup of each deterministically reconstructed
+      commitment without requiring a separately stored transaction outpoint),
       verified by cross-wallet restoration tests.
     - **Backup-recoverable profile:** Standardized encrypted backup of
       `(source_pk, secret, target_pk_hash, sig_payload)` for hardware signers
       or firmwares that do not guarantee byte-identical deterministic
       signatures.
+    - *Phase 1 acceptance criterion:* A commitment created by one independent
+      wallet implementation MUST be discoverable, reconstructible, and usable
+      by another independent implementation using only the backup material
+      specified by its recovery profile.
 - **Minimal-dust funding rule:** Wallets MUST fund `OP_CRYPTOCOMMIT` outputs
   strictly at minimal dust (~573–1,000 satoshis) from unrelated inputs (never
   from an unexposed key being protected) and supply reveal fees and any
@@ -262,8 +299,7 @@ single-hop edges, with deterministic rollback across chain reorganizations:
 
 **Ordering vs. Duration (`CHIP-2025-03` Compatibility):** Raw block height
 determines **which came first**; `CHIP-2025-03` 1-second ticks
-(`T(h) = HeightToTick(h)`) determine **how much target time has
-elapsed**:
+(`T(h) = HeightToTick(h)`) determine **how much target time has elapsed**:
 
 - **Strict priority ratchet (raw height):** Commitment `A` supersedes `B`
   (`A < B`) iff
@@ -294,17 +330,23 @@ elapsed**:
   strictly older supersessions require `>= 0` satoshis. Any insertion burn is a
   voluntary economic cost for creating new permanent consensus state and never
   reduces or confiscates legacy holdings.
-- **Block-start snapshot & uniqueness:** All signature checks in block `H` read
-  the `H - 1` `migrations_db` snapshot; all reveals in block `H` validate
-  against `H - 1` and apply post-block. At most one reveal per `source_pk_hash`
-  per block is valid, keeping post-block updates strictly `O(1)` per reveal and
-  order-independent. A confirmed reveal therefore takes effect for signature
-  validation starting at block `H + 1`.
+- **Block-start snapshot, `OP_CRYPTOCOMMIT` exemption & uniqueness:** All
+  covered transaction and data-signature operations in block `H` resolve
+  migration authority against the `H - 1` `migrations_db` snapshot. Commitment
+  authentication performed by `OP_CRYPTOCOMMIT` is evaluated separately against
+  the complete original source-key policy, irrespective of existing migration
+  records or ordinary spending restrictions (R18). All reveals in block `H`
+  validate against `H - 1` and apply post-block. At most one reveal per
+  `source_pk_hash` per block is valid, keeping post-block updates to a constant
+  number of logical migration-record updates per reveal and order-independent.
+  A confirmed reveal therefore takes effect for covered signature validation
+  starting at block `H + 1`.
 
 ### 4. Unbounded Remigration & Tick-Normalized Challenge Windows
 
 To avoid arbitrary lifetime hop caps (R15) while keeping consensus validation
-bounded (R13) and reveals strictly `O(1)` (no eager path-flattening DoS):
+bounded (R13) and reveals to a constant number of logical state updates (no
+eager path-flattening DoS):
 
 - **Density-bounded per-TX hop budget:** Instead of a fixed lifetime cap, Pass
   1 walks single-hop edges in `migrations_db` up to a transaction-level budget:
@@ -315,9 +357,10 @@ bounded (R13) and reveals strictly `O(1)` (no eager path-flattening DoS):
 
   rejecting missing edges, cycles, or budget exhaustion immediately (e.g., at
   `BYTES_PER_MIGRATION_HOP = 64`–`128`, a standard ~8 KB hybrid spend resolves
-  62–125 hops with no lifetime ceiling). Nodes may memoize resolved paths
-  across a block against the immutable `H - 1` snapshot while consensus counts
-  hops deterministically per entry.
+  62–125 hops with no fixed eight-hop limit, though practical resolution depth
+  remains resource-dependent). Nodes may memoize resolved paths across a block
+  against the immutable `H - 1` snapshot while consensus counts hops
+  deterministically per entry.
 - **Terminal policy verification:** For every resolved path, `terminal_pk` MUST
   satisfy `SHA256(terminal_pk) == M_last.target_pk_hash`, MUST be absent from
   `migrations_db` (full-chain resolution), and MUST conform to a **currently
@@ -336,25 +379,27 @@ bounded (R13) and reveals strictly `O(1)` (no eager path-flattening DoS):
 | Target UTXO Age Class | Condition (Raw Height / Ticks) | Candidate Window W (Ticks) | Nominal Duration |
 | --- | --- | --- | --- |
 | Ancient (2009–2012) | utxo_height <= 214000 | 63,072,000–94,608,000 | ~24–36 months |
-| Dormant (>2 years at reveal) | utxo_height > 214000 and T_f >= T_u + 63,072,000 | 31,536,000 | ~12 months |
+| Dormant (at least 2 years at reveal) | utxo_height > 214000 and T_f >= T_u + 63,072,000 | 31,536,000 | ~12 months |
 | Recently active | All other UTXOs | 7,776,000 | ~3 months |
 | Contention reset (W_reset) | Applied from last_reveal_height (W_reset <= W_recent) | 2,592,000–7,776,000 | ~1–3 months |
 
-- **Exact 40-byte path aggregate:** Because `W(T_u, T_f)` is monotonically
+- **Exact 40-byte eligibility aggregate:** Because `W(T_u, T_f)` is monotonically
   nondecreasing in `T_f` for any fixed `T_u`, and `HeightToTick` is strictly
-  increasing in height, evaluating all hops `M_0 .. M_{k-1}` reduces exactly
-  to checking `F_max = max_i(M_i.first_reveal_height)` and
+  increasing in height, evaluating all hops `M_0 .. M_{k-1}` reduces exactly to
+  checking `F_max = max_i(M_i.first_reveal_height)` and
   `L_max = max_i(M_i.last_reveal_height)`:
 
   ```text
   T(H_spend) >= max(T(F_max) + W(T_u, T(F_max)), T(L_max) + W_reset)
   ```
 
-  Pass 1 therefore collapses each resolved entry into a fixed 40-byte aggregate
-  `(terminal_pk_hash, F_max, L_max)`, making Pass 2 eligibility checks `O(1)`
-  regardless of migration depth. *(If a future upgrade adds a non-monotonic
-  acceleration rule, Pass 1 falls back to tracking per-class effective
-  deadlines directly.)*
+  Pass 1 therefore collapses each resolved entry into a fixed-size, 40-byte
+  eligibility aggregate `(terminal_pk_hash, F_max, L_max)`, making Pass 2
+  eligibility checks `O(1)` regardless of migration depth (this aggregate is
+  sufficient for terminal identity and challenge-window evaluation, not by
+  itself for hop-budget accounting or cache dependency tracking). *(If a future
+  upgrade adds a non-monotonic acceleration rule, Pass 1 falls back to tracking
+  per-class effective deadlines directly.)*
 - **Operational liquidity lifecycle:**
 
 | Key State (H - 1 snapshot) | Ordinary Inline Auth | Migrated Replacement Auth |
@@ -375,12 +420,12 @@ without inflating `scriptSig` past 10,000 bytes, v0.4 evaluates an **extended
 transaction envelope** (`outer_version = 5`, non-coinbase only):
 
 ```text
-[outer_version = 5 (4B LE)]                             // context-free envelope marker
+[outer_version = 5 (4B LE)]                              // context-free envelope marker
 [Legacy TX Body: inner_version | vin | vout | nLockTime] // inner_version in {1, 2}; no nesting
 [Non-Witness Leaf Count: CompactSize M]
-[Non-Witness Leaves: NW_1 .. NW_M]                      // type (1B) || varbytes(payload)
+[Non-Witness Leaves: NW_1 .. NW_M]                       // type (1B) || varbytes(payload)
 [Witness Leaf Count: CompactSize K]
-[Witness Leaves: W_1 .. W_K]                            // type (1B) || varbytes(payload)
+[Witness Leaves: W_1 .. W_K]                             // type (1B) || varbytes(payload)
 ```
 
 - **Preserved inner semantics:** `OP_TXVERSION`, BIP-68 (`CSV`), and BIP-143
@@ -401,40 +446,63 @@ transaction envelope** (`outer_version = 5`, non-coinbase only):
 - **Tagged `sig_binding` (placeholders AND preserved legacy signatures):**
   Witness leaf `W_sigs` (`type = 0x02`) keys detached or supplementary
   signatures by `(pk_hash, target_digest, sig_binding)`, where:
-  - `0x00 || CompactSize(L)`: canonical all-zero dummy (`0x00 * L`, or
-    `0x00 * L || sighash_type` for `OP_CHECKSIG`/`OP_CHECKMULTISIG`), with
-    `L = 1` or within the scheme's valid signature range. Supported for both
-    migrated spends (`M = 1, K = 1`) and plain PQ witness detachment for active
-    keys (`M = 0, K = 1`).
-  - `0x01 || SHA256(sig_body)` (*triggered keys only*): preserves arbitrary
-    non-dummy legacy signature bytes in `scriptSig` (after stripping and
-    checking `sighash_type` for transaction checks) while requiring
-    supplementary authorization from `terminal_pk` over
-    `w_digest = SHA256("BCH-WITNESS-SIG-v1" || pk_hash || target_digest || sig_binding)`.
-    This enables continuity for contracts inspecting signature truthiness or
-    hashes, as well as previously issued `OP_CHECKDATASIG` oracle attestations
-    re-endorsed by the replacement key—without letting a compromised key
-    independently authorize or malleate the spend.
+    - `0x00 || CompactSize(L)`: canonical all-zero dummy (`0x00 * L`, or
+      `0x00 * L || sighash_type` for `OP_CHECKSIG`/`OP_CHECKMULTISIG`), with
+      `L = 1` or within the scheme's valid signature range. Supported for both
+      migrated spends (`M = 1, K = 1`) and plain PQ witness detachment for
+      active keys (`M = 0, K = 1`).
+    - `0x01 || SHA256(sig_body)` (*triggered keys only — representation-preserving
+      supplementary authorization*): preserves arbitrary non-dummy legacy
+      signature bytes in `scriptSig` (after stripping and checking
+      `sighash_type` for transaction checks, skipping legacy inline
+      verification) while requiring supplementary authorization from
+      `terminal_pk` over
+      `w_digest = SHA256("BCH-WITNESS-SIG-v1" || pk_hash || target_digest || sig_binding)`.
+      This enables continuity for contracts inspecting signature truthiness or
+      hashes, as well as previously issued `OP_CHECKDATASIG` oracle
+      attestations re-endorsed by the replacement key—without allowing
+      possession of the compromised source key alone to satisfy the replacement
+      authorization requirement (precise transaction-malleability guarantees
+      and whether optional legacy verification is ever needed are specified
+      separately).
 - **`OP_SIGHASH` composability:** Because `OP_SIGHASH` outputs single-SHA256 of
   the signing preimage and `OP_CHECKDATASIG` hashes its message once, both
   `OP_CHECKSIG` and `OP_SIGHASH + OP_CHECKDATASIG` compute the identical
   `target_digest` and deduplicate to a single `W_sigs` entry in either
   `sig_binding` mode.
 - **3-Pass parallel validation & resource accounting:**
-  1. **Pass 1:** Canonical parse (strict sorting, minimal `CompactSize`, no
-     duplicates/empty leaves), pre-DB early rejection (`W_sigs.sig_count`,
-     merge-scan matching `NW_migrations` to `W_sigs`), density-bounded
-     `migrations_db` resolution into 40-byte aggregates, and terminal-policy
-     verification.
-  2. **Pass 2:** Lock-free parallel input script execution against the `H - 1`
-     snapshot with exact `CHIP-2021-05` `hashDigestIterations` and lookup
-     `opCost` accounting (blocking loop-hashing DoS), plus `O(1)` tick-window
-     checks against each input's `utxo_height`.
-  3. **Pass 3:** Mandatory consumption assertion for every `NW_migrations` and
-     `W_sigs` entry, transaction-level density-bounded `W_sigs` verification
-     budget (`sum(scheme_verify_weight) <= floor(tx_bytes / BYTES_PER_VERIFY_UNIT)`,
-     aligned with `CHIP-2026-06` weights—e.g., 1 for `secp256k1`, 33 for hybrid
-     `secp256k1 + SLH-DSA-128s`), and parallel cryptographic verification.
+    1. **Pass 1:** Canonical parse (strict sorting, minimal `CompactSize`, no
+       duplicates/empty leaves), pre-DB early rejection (`W_sigs.sig_count`,
+       merge-scan matching `NW_migrations` to `W_sigs`), density-bounded
+       `migrations_db` resolution into 40-byte eligibility aggregates, and
+       terminal-policy verification.
+    2. **Pass 2:** Parallelizable input script execution against the `H - 1`
+       snapshot with exact `CHIP-2021-05` `hashDigestIterations` and lookup
+       `opCost` accounting (accounting for repeated hashing and lookup costs),
+       plus `O(1)` tick-window checks against each input's `utxo_height`.
+    3. **Pass 3:** Mandatory consumption assertion for every `NW_migrations`
+       and `W_sigs` entry, transaction-level density-bounded `W_sigs`
+       verification budget (`sum(scheme_verify_weight) <= floor(tx_bytes / BYTES_PER_VERIFY_UNIT)`,
+       aligned with `CHIP-2026-06` weights—e.g., 1 for `secp256k1`, 33 for
+       hybrid `secp256k1 + SLH-DSA-128s`), and parallel cryptographic
+       verification.
+
+## Specification and Implementation Status
+
+| Component | Status |
+| --- | --- |
+| Historical priority and migration model | Architectural draft |
+| Advance commitment construction | Candidate specification |
+| Hardware signing profiles | Experimental |
+| Wallet derivation and recovery | Specification pending |
+| Tick-normalized challenge windows | Architectural draft |
+| Unbounded lifetime resolution | Research ongoing |
+| Generalized transaction envelope | Candidate architecture |
+| Supplementary authorization | Candidate architecture |
+| Resource accounting | Benchmarking pending |
+| Reference implementations | Planned |
+| Cross-implementation test vectors | Planned |
+| Activation dates | Not proposed |
 
 ## Modular Specification Index
 
@@ -449,7 +517,7 @@ pqcm/
 │   ├── commitments.md                # [Planned] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
 │   ├── migration-state.md            # [Planned] migrations_db state machine, snapshots, undo & serialization
 │   ├── reveal.md                     # [Planned] OP_CRYPTOCOMMIT -> OP_CRYPTOMIGRATE reveal & mempool policy
-│   ├── challenge-windows.md          # [Planned] Tick-normalized windows & 40-byte path aggregates
+│   ├── challenge-windows.md          # [Planned] Tick-normalized windows & 40-byte eligibility aggregates
 │   ├── authorization.md              # [Planned] Unified OP_*SIG semantics, compound keys & OP_SIGHASH parity
 │   └── activation.md                 # [Planned] Phased gates & separate scheme-deprecation interface
 ├── wallet/                           # Interoperable wallet & recovery standards (PQR Steps 3-4)
@@ -486,8 +554,8 @@ pqcm/
   can supersede a later registered record indefinitely (subject to ordinary
   reorganization bounds).
 - **Pre-compromise anti-squatting:** Because `C` commits to a valid signature
-  by `source_pk`, an adversary lacking the private key cannot accumulate fake
-  historical priority prior to compromise.
+  by the signing authority of `source_pk`, an adversary lacking the private key
+  cannot accumulate fake historical priority prior to compromise.
 - **No universal deadline and no official Q-day:** Consensus evaluates only
   objective blockchain ordering (`commit_height, commit_txid, commit_vout`) and
   tick-normalized maturity/challenge intervals.
@@ -497,7 +565,7 @@ pqcm/
   without invalidating the replacement key's signature.
 - **Deterministic state rollback:** Block-start snapshot semantics and 1-to-1
   `OP_CRYPTOMIGRATE` transitions ensure deterministic reorg handling and
-  parallel block validation.
+  parallelizable block validation.
 
 ### What PQKM Does Not Guarantee
 
@@ -562,39 +630,46 @@ decoupled tracks:
 
 ## Open Design Questions and Future Research
 
-1. **Hardware-wallet `sig_mode = 0x02` freeze:** Validate concrete
+1. **Truly unbounded lifetime resolution (R15):** While
+   `BYTES_PER_MIGRATION_HOP` removes the fixed eight-hop limit, transaction
+   size limits still impose a practical depth ceiling. Evaluate whether
+   dynamic-tree in-memory indexing (e.g., Link-Cut Trees with `O(log N)`
+   resolution and subtree `(F_max, L_max)` aggregates) is ever warranted or if
+   density-bounded walks are sufficient in practice.
+2. **Hardware-wallet `sig_mode = 0x02` freeze:** Validate concrete
    `virtual_prev_tx`/`virtual_tx` templates (e.g., `OP_RETURN` vs. two-output
    P2PKH fee-bearing template) across target legacy hardware devices and verify
    deterministic restoration before Phase 1 lock-in.
-2. **Transaction abstraction finalization:** Complete comparative evaluation of
+3. **Transaction abstraction finalization:** Complete comparative evaluation of
    the `outer_version = 5` envelope vs. native `nVersion = 5` (including SPV,
    hardware-wallet, indexer, and `CHIP-2025-01` TXv5 convergence trade-offs)
    and decide on companion-CHIP extraction.
-3. **Benchmark-calibrated consensus constants:** Derive exact values for
+4. **Benchmark-calibrated consensus constants:** Derive exact values for
    `BYTES_PER_MIGRATION_HOP`, `BYTES_PER_VERIFY_UNIT` (accounting for minimum
    8-byte DER ECDSA vs. Schnorr vs. 7,921-byte hybrid entries), Pass 2 lookup
    `opCost`, and deserialization caps from reproducible multi-architecture
    benchmarks (including non-accelerated ARM/RISC-V).
-4. **State-growth pricing and external reveal sponsorship:** Calibrate
+5. **State-growth pricing and external reveal sponsorship:** Calibrate
    `MIN_MIGRATION_INSERT_BURN` (or alternative permanent-state pricing),
    quantify physical LevelDB/chainstate/undo overhead, and standardize
    permissionless fee-sponsorship workflows for holders returning with only
    legacy backups.
-5. **Multisig interoperability with `CHIP-2026-06` v0.3:** Specify and vector-test
-   exact precedence and error codes across both bit-field Schnorr/scheme
-   `OP_CHECKMULTISIG` and legacy null-dummy ECDSA `OP_CHECKMULTISIG`.
-6. **Optional acceleration via zero-knowledge proofs of wallet seed
+6. **Multisig interoperability with `CHIP-2026-06` v0.3:** Specify and
+   vector-test exact precedence and error codes across both bit-field
+   Schnorr/scheme `OP_CHECKMULTISIG` and legacy null-dummy ECDSA
+   `OP_CHECKMULTISIG`.
+7. **Optional acceleration via zero-knowledge proofs of wallet seed
    provenance:** Evaluate whether ZK proofs of HD key derivation
    ([Osuntokun, 2026](https://groups.google.com/g/bitcoindev/c/Q06piCEJhkI);
    [Botta et al., ZKPoSP, 2026](https://eprint.iacr.org/2026/1508)) could
    safely shorten waiting periods for eligible HD wallets without weakening
    earlier-commitment priority or excluding non-HD wallets (R17).
-7. **Cross-chain commitment interoperability:** Investigate compatible
+8. **Cross-chain commitment interoperability:** Investigate compatible
    `Sign Message` commitment formats and optional re-anchoring across BTC and
    BCH (drawing on open-source work such as [Q-Proof](https://github.com/timechainimmortality/q-proof))
    while strictly preserving BCH consensus independence and explicit network
    authorization.
-8. **Large PQ remigration reveal payloads:** For future schemes whose
+9. **Large PQ remigration reveal payloads:** For future schemes whose
    signatures exceed `MAX_SCRIPT_ELEMENT_SIZE` (`10,000` bytes), evaluate
    either raising script element limits or adding a witness leaf type for
    detached `OP_CRYPTOCOMMIT` reveal payloads.
@@ -648,13 +723,13 @@ decoupled tracks:
 ## Changelog
 
 - **v0.4 (WIP) – 2026-12-16**
-    - Updated title and ID to *CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash*, explicitly linking to `CHIP-2026-12_PQR` v1.0 and adding formal Design Requirements (R1–R17).
+    - Updated title and ID to *CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash*, explicitly linking to `CHIP-2026-12_PQR` v1.0 and adding formal Design Requirements (R1–R18), a Liveness & Operational Assumptions subsection, and a Specification & Implementation Status table.
     - **Modular architecture & companion-CHIP boundaries:** Refactored `readme.md` into an architectural overview and specification index separating Phase 1 commitments/recovery, core consensus migration state, and the generalized transaction envelope.
     - **Faster Blocks (`CHIP-2025-03`) tick integration:** Separated raw block height (immutable commitment priority) from 1-second ticks (`COMMIT_MATURITY_TICKS = 60000` and tick-normalized age-sensitive challenge windows).
-    - **Unbounded lifetime remigration & `O(1)` path aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 40-byte monotonic challenge-window aggregates `(terminal_pk_hash, F_max, L_max)`.
+    - **Density-bounded remigration & 40-byte eligibility aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 40-byte monotonic eligibility aggregates `(terminal_pk_hash, F_max, L_max)` while keeping truly unbounded resolution open for further research.
     - **Indivisible compound identities & `CHIP-2026-06` v0.3 alignment:** Specified atomic migration identity over complete serialized public-key elements, distinguished recognized registry tags from permitted active authorization policies, and aligned `OP_SIGHASH` composability.
-    - **Outer transaction envelope & tagged `sig_binding`:** Upgraded the candidate extension to an `outer_version = 5` envelope enclosing `inner_version` (`1` or `2`) for exact `OP_TXVERSION` and BIP-143 preimage compatibility, and added `sig_binding` (`0x00` zero placeholders and `0x01` preserved `SHA256(sig_body)` supplementary authorization).
-    - **Normative precision:** Reconciled liquidity lifecycle claims, added seed- vs. backup-recoverable wallet profiles, removed speculative legal provenance tables in favor of consensus-limit boundaries, and documented open research items (ZK seed-provenance acceleration, Q-Proof interoperability, external reveal sponsorship).
+    - **Outer transaction envelope & tagged `sig_binding`:** Upgraded the candidate extension to an `outer_version = 5` envelope enclosing `inner_version` (`1` or `2`) for exact `OP_TXVERSION` and BIP-143 preimage compatibility, and added `sig_binding` (`0x00` zero placeholders and `0x01` representation-preserving `SHA256(sig_body)` supplementary authorization).
+    - **Normative precision:** Reconciled liquidity lifecycle claims, added seed- vs. backup-recoverable wallet profiles and Phase 1 cross-wallet acceptance criteria, removed speculative legal provenance tables in favor of consensus-limit boundaries, and documented open research items (ZK seed-provenance acceleration, Q-Proof interoperability, external reveal sponsorship).
 - **v0.3 (WIP) – 2026-12-11**
     - Architectural rewrite replacing CashTokens NFTs, TXID unpacking, Path A/B partitioning, and challenge bonds with a dedicated consensus `migrations_db`, prunable byte-0 `OP_CRYPTOMIGRATE` outputs, multi-mode commitments, and a Merkle-root transaction extension with canonical dummies.
 - **v0.2 – 2026-12-04**
