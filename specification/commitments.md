@@ -3,14 +3,16 @@
         Document: specification/commitments.md
         Parent CHIP: CHIP-2026-12_PQKM (v0.4 WIP)
         PQR Alignment: CHIP-2026-12_PQR Steps 3–5
-        Status: Draft (Candidate Phase 1 Specification)
+        Status: Active Research
         Last Edit Date: 2026-12-17
 
-> **Draft status — do not create real commitments yet:** No opcode byte,
-> signing-mode template, or recovery derivation path in this document is
-> finalized. Users MUST NOT publish real mainnet commitments in reliance on
-> this draft until all gates in [Section 7](#7-phase-1-freeze-gates-and-test-vectors)
-> are satisfied and this warning is removed.
+> **Active Research — neither a Draft nor a Proposed CHIP; do not create real
+> commitments yet:** This document is in an **Active Research** stage, prior to
+> formal Draft or Proposed CHIP status. No opcode byte, signing-mode template,
+> or recovery derivation path in this document is finalized. Users MUST NOT
+> publish real mainnet commitments in reliance on this material until all gates
+> in [Section 7](#7-phase-1-freeze-gates-and-test-vectors) are satisfied and
+> this warning is removed.
 
 ## 1. Purpose and Modular Scope
 

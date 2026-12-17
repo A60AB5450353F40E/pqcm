@@ -7,30 +7,31 @@
         Type: Technical
         Layers: Consensus
         Version: 0.4 (WIP)
-        Status: Draft
+        Status: Active Research
 
 [Discussion thread](https://bitcoincashresearch.org/t/chip-2026-12-post-quantum-key-migration-pqkm-for-bitcoin-cash-bch/2732)
 · [Post-Quantum Readiness Roadmap (`CHIP-2026-12_PQR`)](https://github.com/A60AB5450353F40E/pqr)
 
-> **Relationship to `CHIP-2026-12_PQR`:** This CHIP is a candidate technical
-> specification for the **Commit–Reveal–Delay–Challenge** migration strategy
+> **Relationship to `CHIP-2026-12_PQR`:** This document explores a candidate
+> technical architecture for the **Commit–Reveal–Delay–Challenge** migration strategy
 > described in [CHIP-2026-12_PQR](https://github.com/A60AB5450353F40E/pqr)
 > (previously referenced as `CHIP-2026-12_PQM` in PQR v1.0). It develops the
 > advance commitment mechanism and existing-key migration capabilities
 > identified in Steps 3–5 and 7 of that roadmap. Strategic alignment with PQR
-> does not constitute advance acceptance of the consensus mechanisms specified
+> does not constitute advance acceptance of the consensus mechanisms explored
 > here.
 
-> **Draft status — do not create real commitments yet:** This document
-> describes a candidate architecture under active research. The modular
+> **Active Research — neither a Draft nor a Proposed CHIP; do not create real
+> commitments yet:** This repository is in an **Active Research** stage, prior
+> to formal Draft or Proposed CHIP status. The architecture, modular
 > specifications, consensus constants, interoperability tests, and reference
-> implementations are incomplete. No commitment format or opcode assignment is
-> finalized. Users should not create real advance commitments in reliance on
-> this draft.
+> implementations are exploratory and incomplete. No commitment format or
+> opcode assignment is finalized. Users MUST NOT create real advance
+> commitments in reliance on this material.
 
 ## Summary
 
-This CHIP specifies a consensus-level mechanism for replacing the signing
+This research document explores a consensus-level mechanism for replacing the signing
 authority of existing Bitcoin Cash (BCH) public-key elements while preserving
 the historical priority of cryptographically authenticated migration
 commitments.
@@ -505,11 +506,11 @@ transaction envelope** (`outer_version = 5`, non-coinbase only):
 
 | Component | Status |
 | --- | --- |
-| Historical priority and migration model | Architectural draft |
-| Advance commitment construction | Candidate specification |
+| Historical priority and migration model | Active research |
+| Advance commitment construction | Research candidate |
 | Hardware signing profiles | Experimental |
 | Wallet derivation and recovery | Specification pending |
-| Tick-normalized challenge windows | Architectural draft |
+| Tick-normalized challenge windows | Active research |
 | Unbounded lifetime resolution | Research ongoing |
 | Generalized transaction envelope | Candidate architecture |
 | Supplementary authorization | Candidate architecture |
@@ -522,13 +523,13 @@ transaction envelope** (`outer_version = 5`, non-coinbase only):
 
 To enable independent review, parallel implementation, and clean extraction of
 companion CHIPs, v0.4 adopts the following modular repository layout (documents
-marked *Planned* are being split out from the v0.3 monolithic draft):
+marked *Planned* are being factored out from earlier v0.3 research notes):
 
 ```text
 pqkm/
 ├── readme.md                         # Overview, requirements, architecture & index (this file)
 ├── specification/                    # Core consensus migration protocol (PQR Step 7)
-│   ├── commitments.md                # [Draft] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
+│   ├── commitments.md                # [Active Research] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
 │   ├── migration-state.md            # [Planned] migrations_db state machine, snapshots, undo & serialization
 │   ├── reveal.md                     # [Planned] OP_CRYPTOCOMMIT -> OP_CRYPTOMIGRATE reveal & mempool policy
 │   ├── challenge-windows.md          # [Planned] Tick-normalized windows & 56-byte eligibility aggregates
@@ -547,7 +548,7 @@ pqkm/
 │   ├── compatibility.md              # [Planned] Script/covenant/multisig/oracle compatibility matrix
 │   ├── resource-accounting.md        # [Planned] Benchmarks, opCost, hop & W_sigs density calibration
 │   ├── economics.md                  # [Planned] State growth, burn analysis & external reveal fee sponsorship
-│   ├── state-archival.md             # [Draft] Research note: recoverable migration-state archival & GC
+│   ├── state-archival.md             # [Active Research] Research note: recoverable migration-state archival & GC
 │   └── alternatives.md               # [Planned] Comparison vs. PFX/vin[0], TXv5 & CashTokens read-only inputs
 ├── vectors/                          # [Planned] Deterministic commitment, recovery, state & TX test vectors
 └── implementation/                   # [Planned] Reference C++ / JS prototypes & differential tests

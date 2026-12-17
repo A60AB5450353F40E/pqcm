@@ -2,7 +2,7 @@
 
         Document: analysis/state-archival.md
         Parent CHIP: CHIP-2026-12_PQKM (v0.4 WIP)
-        Status: Research Note (Non-Normative)
+        Status: Active Research (Non-Normative Research Note)
         Last Edit Date: 2026-12-17
 
 > **Research status:** This document explores long-term consensus state-bloat
