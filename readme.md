@@ -52,7 +52,9 @@ timestamping** establishing historical ordering:
   the protected key or restricting its ordinary use.
 - **Reveal:** Once migration rules are active and the commitment matures, a
   holder reveals the commitment to register replacement signing authority in a
-  dedicated consensus index (`migrations_db`).
+  consensus migration-state partition (`migrations_db`, keyed by
+  `source_pk_hash` alongside the UTXO set in `chainstate`) via a
+  `PFX_MIGRATIONS` state-transition output.
 - **Delay:** Newly registered or superseded migration authority becomes
   eligible to authorize spending after tick-normalized, age-sensitive waiting
   periods, giving holders time to detect and contest competing claims.
@@ -82,9 +84,10 @@ independently or factored into companion CHIPs:
    intermediate recovery ("staging") keys, multi-device signing candidates, and
    seed-/backup-based recovery profiles.
 2. **Consensus migration state & priority arbitration** (core PQKM): persistent
-   single-hop `migrations_db` index, block-start snapshot semantics,
-   `CHIP-2025-03` tick-normalized maturity and challenge windows, and
-   fixed-size, 56-byte eligibility aggregates.
+   single-hop `migrations_db` state partition (`'M' || source_pk_hash` in
+   `chainstate`), `105 B` self-archiving `PFX_MIGRATIONS` outputs, block-start
+   snapshot semantics, `CHIP-2025-03` tick-normalized maturity and challenge
+   windows, and fixed-size, 56-byte eligibility aggregates.
 3. **Supplementary authorization & generalized transaction envelope**
    (companion-CHIP candidate): an `outer_version = 5` Merkle-root transaction
    envelope enclosing a legacy body using the existing v1/v2 serialization,
@@ -303,9 +306,15 @@ is a 48-byte high-entropy secret known only to the holder, and
 
 ### 3. Consensus Migration State (`migrations_db`) and Reveal Rules
 
-Full nodes maintain a persistent, fixed-width consensus key-value index
-`migrations_db` (144-byte logical record: 48-byte key + 96-byte value) storing
-single-hop edges, with deterministic rollback across chain reorganizations:
+Analogous to how CashTokens (`CHIP-2022-02`) uses byte-0 prefix `0xef` to
+partition token state inside the UTXO database, PQKM uses a reserved byte-0
+output prefix `PFX_MIGRATIONS` (codepoint `TBD_2`, e.g., `0xee`) to drive a
+persistent, fixed-width consensus state partition `migrations_db` (144-byte
+logical record: 48-byte key + 96-byte value) indexed by `source_pk_hash`
+inside `chainstate` (e.g., key prefix `'M' || source_pk_hash`, updated
+atomically in the same per-block DB batch; splitting `'M'` into a separate
+DB or column family is an implementation detail), with deterministic rollback
+across chain reorganizations:
 
 | Field | Size | Encoding / Role |
 | --- | --- | --- |
@@ -339,17 +348,45 @@ determines **which came first**; `CHIP-2025-03` 1-second ticks
   coinbase maturity under `CHIP-2025-03`: 100 ten-minute blocks or 1,000
   one-minute blocks). Its purpose is reorg protection between commitment
   publication and reveal disclosure—not primary dispute resolution.
-- **Bidirectional 1-to-1 `OP_CRYPTOMIGRATE` output:** Each valid
-  `OP_CRYPTOCOMMIT` reveal at input `i` enforces a paired, tokenless, provably
-  unspendable byte-0 output at `outputs[i]` (`OP_CRYPTOMIGRATE 0x30 <source_pk_hash> 0x30 <target_pk_hash>`),
-  and any byte-0 `OP_CRYPTOMIGRATE` output is invalid without a matching reveal
-  at `inputs[i]`.
-- **State-growth pricing (subject to economic evaluation):** New key insertions
-  require `outputs[i].value >= MIN_MIGRATION_INSERT_BURN` (candidate `10000`
-  satoshis) to bound permanent consensus state growth even against miners;
-  strictly older supersessions require `>= 0` satoshis. Any insertion burn is a
-  voluntary economic cost for creating new permanent consensus state and never
-  reduces or confiscates legacy holdings.
+- **`PFX_MIGRATIONS` state-transition output (105 bytes, self-archiving):**
+  Each valid `OP_CRYPTOCOMMIT` reveal at input `i` enforces a paired,
+  tokenless, unspendable output at `outputs[i]` (never inserted into the
+  spendable `'C'` UTXO map; no new Script opcode required), and any
+  `PFX_MIGRATIONS`-prefixed output without a matching reveal at `inputs[i]` is
+  consensus-invalid (pre-activation bare P2S outputs starting with
+  `PFX_MIGRATIONS` are never inserted into `migrations_db`):
+
+  ```text
+  PFX_MIGRATIONS (1B)
+  || source_pk_hash (48B)
+  || target_pk_hash (48B)
+  || commit_height (4B LE)
+  || first_reveal_height (4B LE)
+  ```
+
+  Carrying `commit_height` and `first_reveal_height` (`+8 B`) makes every
+  reveal transaction self-archiving for future single-TX SPV restoration
+  ([analysis/state-archival.md](analysis/state-archival.md)) without requiring
+  wallets to predict the containing block height `H`:
+  - **Genesis (`source_pk_hash` absent from `H - 1` `migrations_db`):**
+    `outputs[i]` MUST encode `commit_height = O.height`,
+    `first_reveal_height = 0` (consensus stores `first_reveal_height = H` and
+    `last_reveal_height = H`), and `value >= MIN_MIGRATION_INSERT_BURN`
+    (candidate `10000` satoshis, subject to economic evaluation, to bound
+    permanent consensus state growth even against miners; this voluntary state
+    cost never reduces or confiscates legacy holdings).
+  - **Transition / Overwrite (`source_pk_hash` present in `H - 1` and
+    `Priority(new) < Priority(old)`):** Spending `OP_CRYPTOCOMMIT` overwrites
+    `'M' || source_pk_hash` directly—**no input referencing prior migration
+    state is required**, preventing mempool pinning or front-running against
+    honest supersessions. `outputs[i]` MUST encode `commit_height = O_new.height`,
+    `first_reveal_height = old.first_reveal_height` (strictly nonzero), and
+    `value >= 0`; consensus updates `last_reveal_height = H` and records the
+    prior record in block undo data.
+  - **Termination:** Voluntary deletion of a migration record is **forbidden**
+    (preserving monotonic historical priority `R2`). Expiring hot storage for
+    long-inactive keys is permitted only via future recoverable archival
+    ([analysis/state-archival.md](analysis/state-archival.md)).
 - **Block-start snapshot, `OP_CRYPTOCOMMIT` exemption & uniqueness:** All
   covered transaction and data-signature operations in block `H` resolve
   migration authority against the `H - 1` `migrations_db` snapshot. Commitment
@@ -536,7 +573,7 @@ pqkm/
 ├── specification/                    # Core consensus migration protocol (PQR Step 7)
 │   ├── commitments.md                # [Active Research] Phase 1 commitment format & OP_CRYPTOCOMMIT (PQR Step 3)
 │   ├── migration-state.md            # [Planned] migrations_db state machine, snapshots, undo & serialization
-│   ├── reveal.md                     # [Planned] OP_CRYPTOCOMMIT -> OP_CRYPTOMIGRATE reveal & mempool policy
+│   ├── reveal.md                     # [Planned] OP_CRYPTOCOMMIT -> PFX_MIGRATIONS reveal & mempool policy
 │   ├── challenge-windows.md          # [Planned] Tick-normalized windows & 56-byte eligibility aggregates
 │   ├── authorization.md              # [Planned] Unified OP_*SIG semantics, compound keys & OP_SIGHASH parity
 │   └── activation.md                 # [Planned] Phased gates & separate scheme-deprecation interface
@@ -587,7 +624,7 @@ pqkm/
   compromised key cannot alter preserved signature bytes or dummy lengths
   without invalidating the replacement key's signature.
 - **Deterministic state rollback:** Block-start snapshot semantics and 1-to-1
-  `OP_CRYPTOMIGRATE` transitions ensure deterministic reorg handling and
+  `PFX_MIGRATIONS` transitions ensure deterministic reorg handling and
   parallelizable block validation.
 
 ### What PQKM Does Not Guarantee
@@ -599,7 +636,7 @@ pqkm/
   protects remaining unspent holdings starting at the next block snapshot; it
   cannot reverse an already confirmed transaction.
 - **Monitoring remains essential:** Holders relying on challenge windows must
-  monitor `OP_CRYPTOMIGRATE` transitions (via wallets, indexers, or watchtower
+  monitor `PFX_MIGRATIONS` transitions (via wallets, indexers, or watchtower
   services) to discover and contest competing claims before funds are spent.
 - **Validation-context & cache discipline:** Because `migrations_db` introduces
   global contextual authorization state, full nodes MUST segregate
@@ -638,7 +675,7 @@ decoupled tracks:
    support so wallets can offer opt-in commitments (PQR Step 5) using
    confidential staging keys.
 2. **Phase 2 — Migration & Envelope Activation (PQR Step 7 / Track B2):**
-   Activate `OP_CRYPTOCOMMIT` reveals, `OP_CRYPTOMIGRATE`, `migrations_db`,
+   Activate `OP_CRYPTOCOMMIT` reveals, `PFX_MIGRATIONS`, `migrations_db`,
    tick-normalized windows (building on May 2027's accepted `CHIP-2025-03`), and
    the `outer_version = 5` envelope. Independent of `CHIP-2026-06`; allows
    voluntary rotation to hashed `secp256k1` keys and live mainnet testing.
@@ -702,9 +739,9 @@ decoupled tracks:
     rollback, bounded cycle detection, and recovery from invalid or cyclic
     target relationships.
 11. **Recoverable migration-state archival:** Evaluate expiring long-inactive
-    `migrations_db` records into authenticated blockchain history (via
-    dedicated archive transactions or self-archiving `OP_CRYPTOMIGRATE`
-    outputs) with permissionless SPV restoration, comparing compact 52-byte
+    `migrations_db` records into authenticated blockchain history (leveraging
+    self-archiving 105-byte `PFX_MIGRATIONS` outputs or optional compact
+    archive transactions) with permissionless SPV restoration, comparing compact 52-byte
     authoritative locators against zero-residual-state post-deprecation
     eviction. See [analysis/state-archival.md](analysis/state-archival.md).
 
@@ -761,6 +798,7 @@ decoupled tracks:
     - **Modular architecture & companion-CHIP boundaries:** Refactored `readme.md` into an architectural overview and specification index separating Phase 1 commitments/recovery, core consensus migration state, and the generalized transaction envelope.
     - **Faster Blocks (`CHIP-2025-03`) tick integration:** Separated raw block height (immutable commitment priority) from 1-second ticks (`COMMIT_MATURITY_TICKS = 60000` and tick-normalized age-sensitive challenge windows).
     - **Uniform SHA-384 commitment & identity digests (2026-12-17 / 2026-12-19):** Upgraded `m`, `C`, `source_pk_hash`, and `target_pk_hash` to SHA-384 and widened `secret` to 48 bytes (50-byte `OP_CRYPTOCOMMIT` outputs, 144-byte logical `migrations_db` records, 56-byte eligibility aggregates), aligning `sig_mode = 0x00` with `CHIP-2026-06` v0.4 `OP_CHECKDATASIG` semantics (`SHA-256(m)` internal to `secp256k1`, pure `00 || 00 || m` for `SLH-DSA`); added mainnet vs. non-mainnet domain tags and tightened `SC-2`, `SC-3`, `SC-6`, `SC-9`, and `sig_mode = 0x02` criteria.
+    - **`PFX_MIGRATIONS` state-partition outputs (2026-12-19):** Replaced `OP_CRYPTOMIGRATE` with a CashTokens-style byte-0 `PFX_MIGRATIONS` output (`105 B`, including `+8 B` self-archiving `commit_height || first_reveal_height` with `0` on Genesis), formalizing Genesis/Transition/Termination rules over the `source_pk_hash`-indexed `'M'` partition in `chainstate` without requiring prior-state inputs on overwrite.
     - **Density-bounded remigration & 56-byte eligibility aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 56-byte monotonic eligibility aggregates `(terminal_pk_hash, F_max, L_max)` while keeping truly unbounded resolution open for further research.
     - **Indivisible compound identities & `CHIP-2026-06` v0.3 alignment:** Specified atomic migration identity over complete serialized public-key elements, distinguished recognized registry tags from permitted active authorization policies, and aligned `OP_SIGHASH` composability.
     - **Outer transaction envelope & tagged `sig_binding`:** Upgraded the candidate extension to an `outer_version = 5` envelope enclosing `inner_version` (`1` or `2`) for exact `OP_TXVERSION` and BIP-143 preimage compatibility, and added `sig_binding` (`0x00` zero placeholders and `0x01` representation-preserving `SHA256(sig_body)` supplementary authorization).

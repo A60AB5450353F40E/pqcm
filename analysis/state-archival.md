@@ -3,7 +3,7 @@
         Document: analysis/state-archival.md
         Parent CHIP: CHIP-2026-12_PQKM (v0.4 WIP)
         Status: Active Research (Non-Normative Research Note)
-        Last Edit Date: 2026-12-17
+        Last Edit Date: 2026-12-19
 
 > **Research status:** This document explores long-term consensus state-bloat
 > mitigation for `migrations_db` and unrevealed `OP_CRYPTOCOMMIT` outputs. It
@@ -87,55 +87,61 @@ No separate "archive hash" is needed: Bitcoin Cash blocks already authenticate
 every transaction via their Merkle root and proof-of-work header chain. Two
 on-chain encodings are worth comparing:
 
-### Option A: Dedicated Consensus-Validated Archive Transaction (`OP_CRYPTOARCHIVE`)
+### Baseline (Built-In): Self-Archiving `PFX_MIGRATIONS` Reveals (`105 B`)
+
+Every valid reveal pairs an `OP_CRYPTOCOMMIT` input at `inputs[i]` (providing
+`commit_txid` and `commit_vout`) with a `105 B` `PFX_MIGRATIONS` output at
+`outputs[i]` inside a block at `last_reveal_height`:
+
+```text
+PFX_MIGRATIONS (1B)
+|| source_pk_hash (48B)
+|| target_pk_hash (48B)
+|| commit_height (4B LE)
+|| first_reveal_height (4B LE)   // 0 on Genesis -> effective height = tx block height
+```
+
+| Record Field | Source in Self-Archiving Reveal |
+| --- | --- |
+| source_pk_hash | Paired PFX_MIGRATIONS output |
+| target_pk_hash | Paired PFX_MIGRATIONS output |
+| commit_height | 4-byte field in PFX_MIGRATIONS |
+| commit_txid | Paired reveal input outpoint |
+| commit_vout | Paired reveal input outpoint |
+| first_reveal_height | 4-byte field in PFX_MIGRATIONS (or containing block height if 0) |
+| last_reveal_height | Containing block height of reveal TX |
+
+- **Pros:** Zero cleanup transactions, zero new opcodes, zero miner
+  coordination for archival. Spending `+8 B` per `PFX_MIGRATIONS` output at
+  Phase 2 launch future-proofs every migration record for single-TX SPV
+  recovery in a later upgrade, even if archival is not activated initially.
+- **Cons:** The SPV restoration payload must carry the full original reveal
+  transaction (potentially ~8.2 KB for a `CHIP-2026-06` hybrid reveal, or
+  substantially larger if many reveals are batched into one transaction unless
+  reveal-TX size is bounded).
+
+### Optional Future Compact Alternative: Dedicated Archive Output (`PFX_MIGRATION_ARCHIVE`)
 
 When an active edge satisfies its inactivity threshold, consensus permits (or
 enforces via bounded cleanup) a dedicated transaction output replicating the
 exact 144-byte migration record:
 
 ```text
-OP_CRYPTOARCHIVE
-  <48B source_pk_hash>
-  <48B target_pk_hash>
-  <4B  commit_height>
-  <32B commit_txid>
-  <4B  commit_vout>
-  <4B  first_reveal_height>
-  <4B  last_reveal_height>
+PFX_MIGRATION_ARCHIVE (1B)
+|| source_pk_hash (48B)
+|| target_pk_hash (48B)
+|| commit_height (4B LE)
+|| commit_txid (32B)
+|| commit_vout (4B LE)
+|| first_reveal_height (4B LE)
+|| last_reveal_height (4B LE)
 ```
 
 - **Pros:** Tiny (~170–220 B) SPV restoration payload regardless of how large
   the original reveal transaction was (e.g., 8.2 KB hybrid reveals or batched
   reveals). Explicit on-chain archival event.
-- **Cons:** Adds an opcode, requires on-chain archival transactions (and an
+- **Cons:** Adds a prefix byte, requires on-chain archival transactions (and an
   incentive or miner rule to publish them), and adds chain data at expiration.
-
-### Option B: Self-Archiving Reveals (`+9` Bytes in `OP_CRYPTOMIGRATE`)
-
-Every valid reveal already pairs an `OP_CRYPTOCOMMIT` input (providing
-`commit_txid` and `commit_vout`) with an `OP_CRYPTOMIGRATE` output (providing
-`source_pk_hash` and `target_pk_hash`) inside a block at `last_reveal_height`.
-Adding just **9 bytes** (`0x08 <4B commit_height || 4B first_reveal_height>`)
-to `OP_CRYPTOMIGRATE` (`99 B -> 108 B`) makes the original reveal transaction
-self-archiving:
-
-| Record Field | Source in Self-Archiving Reveal |
-| --- | --- |
-| source_pk_hash | Paired OP_CRYPTOMIGRATE output |
-| target_pk_hash | Paired OP_CRYPTOMIGRATE output |
-| commit_height | Additional 4-byte field in OP_CRYPTOMIGRATE |
-| commit_txid | Paired reveal input outpoint |
-| commit_vout | Paired reveal input outpoint |
-| first_reveal_height | Additional 4-byte field in OP_CRYPTOMIGRATE |
-| last_reveal_height | Containing block height of reveal TX |
-
-- **Pros:** Zero cleanup transactions, zero new opcodes, zero miner
-  coordination for archival. Even if archival is never activated at Phase 2
-  launch, spending 9 extra bytes per reveal future-proofs every migration
-  record for single-TX SPV recovery in a later upgrade.
-- **Cons:** The SPV restoration payload must carry the full original reveal
-  transaction (potentially ~8.2 KB for a `CHIP-2026-06` hybrid reveal, or more
-  if batched).
 
 ## 5. Two Residual-State Models (Storage vs. Security Trade-Off)
 
@@ -154,7 +160,7 @@ source_pk_hash (48 B) -> authoritative_height (4 B)
 ```
 
 where `authoritative_height` is the block height of the unique archive
-transaction (Option A) or the latest reveal transaction (Option B), relying on
+transaction or the latest `PFX_MIGRATIONS` reveal transaction, relying on
 PQKM's per-block uniqueness rule (at most one reveal or archive per
 `source_pk_hash` per block).
 
@@ -170,7 +176,12 @@ PQKM's per-block uniqueness rule (at most one reveal or archive per
   `archived_migrations_db` and blocks legacy inline spends.
 - **Offline protection preserved:** Later competing reveals still see the
   archived locator and cannot silently register a lower-priority claim while
-  the holder is offline.
+  the holder is offline. Because the 52-byte locator omits
+  `(commit_height, commit_txid, commit_vout)`, a valid higher-priority
+  supersession targeting an archived `source_pk_hash` MUST either first restore
+  the archived record or atomically bundle its SPV restoration proof so
+  consensus can verify `Priority(new) < Priority(archived)` and preserve
+  `first_reveal_height`.
 
 ### Model 2: Zero-Residual-State Eviction (0 Bytes, Post-Deprecation Only)
 
@@ -219,7 +230,9 @@ writes. Instead:
   in confirmed transactions. Post-block, only edges whose stored
   `last_activity_epoch` is strictly less than `current_epoch` are updated—at
   most one write per key per year, with bounded undo data and zero impact on
-  parallel Pass 2 validation.
+  parallel Pass 2 validation. Restoring an archived record initializes its
+  `last_activity_epoch = current_epoch` so it is not immediately re-eligible
+  for archival in the same block.
 - **No synchronized cleanup cliffs:** Separate *archival eligibility*
   (inactivity threshold reached) from *archival execution* (bounded per-block
   cursor or voluntary archive transactions) so millions of keys never trigger a
@@ -227,10 +240,11 @@ writes. Instead:
 
 ## 7. Open Research Questions
 
-1. **Future-proofing Phase 2 reveals:** Evaluate whether adding the 9-byte
-   `commit_height || first_reveal_height` payload to `OP_CRYPTOMIGRATE` at
-   Phase 2 activation is worthwhile regardless of when (or if) archival rules
-   activate.
+1. **Bounding SPV restoration payload sizes:** Because Phase 2 `PFX_MIGRATIONS`
+   outputs already include the `+8 B` self-archiving fields, evaluate whether
+   reveal transactions need a size/batching cap (or whether an optional compact
+   `PFX_MIGRATION_ARCHIVE` output is ever warranted) to keep future SPV
+   restoration proofs small.
 2. **Accumulator / membership-filter hybrids:** Investigate whether an
    authenticated dictionary (e.g., Sparse Merkle Tree or Utreexo-style
    accumulator) paired with a compact non-membership structure can combine
