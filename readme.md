@@ -2,7 +2,7 @@
 
         Title: CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash
         First Submission Date: 2026-12-04
-        Last Edit Date: 2026-12-17
+        Last Edit Date: 2026-12-19
         Owners: bitcoincashautist (ac-A60AB5450353F40E)
         Type: Technical
         Layers: Consensus
@@ -167,15 +167,18 @@ We assume the adversary cannot:
 - Break the active terminal authorization policy permitted by consensus (e.g.,
   `CHIP-2026-06` hybrid `secp256k1 + SLH-DSA-SHA2-128s` or future PQ schemes).
 
-PQKM uses **SHA-384** for historical commitment digests (`C`) and migration
-identities (`source_pk_hash`, `target_pk_hash`), targeting at least 128 bits of
-generic quantum collision resistance and 192 bits of generic single-target
-quantum preimage resistance under idealized hash-function assumptions. The
-digest width is chosen for the multi-decade lifetime of advance commitments so
-early commitments do not become a 256-bit bottleneck if Bitcoin Cash adopts
-wider hashes later. Existing 32-byte signing interfaces retain SHA-256 for `m`.
-PQKM distinguishes generic quantum security-margin reductions (addressed by
-increasing SHA-2 digest width) from structural cryptanalytic weaknesses (which
+PQKM uses **SHA-384** uniformly for migration messages (`m`), historical
+commitment digests (`C`), and migration identities (`source_pk_hash`,
+`target_pk_hash`), paired with a 48-byte `secret`—targeting at least 128 bits
+of generic quantum collision resistance and 192 bits of generic single-target
+quantum preimage/search resistance under idealized assumptions. This width is
+chosen for the multi-decade lifetime of advance commitments so early
+commitments do not become a 256-bit bottleneck if Bitcoin Cash adopts wider
+hashes or higher-category signature schemes later. `SHA-256` is retained only
+inside scheme-specific legacy verification (`secp256k1` `SHA-256(m)`, `0x01`/
+`0x02`) and transaction infrastructure. PQKM distinguishes generic quantum
+security-margin reductions (addressed by increasing SHA-2 digest width) from
+structural cryptanalytic weaknesses (which
 would warrant replacing the hash family).
 
 ### Liveness and Operational Assumptions
@@ -240,7 +243,7 @@ signature payload `sig_payload = sig_mode || sigma` produced by the signing
 authority corresponding to `source_pk`:
 
 ```text
-m = SHA256(MIGRATE_TAG || varbytes(source_pk) || secret || target_pk_hash)
+m = SHA384(MIGRATE_TAG || varbytes(source_pk) || secret || target_pk_hash)
 C = SHA384(COMMIT_TAG  || varbytes(source_pk) || secret || target_pk_hash || varbytes(sig_payload))
 ```
 
@@ -249,7 +252,7 @@ where `(MIGRATE_TAG, COMMIT_TAG)` are `("BCH-CRYPTO-MIGRATE-v1",
 "BCH-TEST-CRYPTO-COMMIT-v1")` on non-mainnet test networks (preventing test
 reveals from replaying onto mainnet), `varbytes(x)` denotes canonical minimal
 `CompactSize(|x|) || x`, `secret`
-is a 32-byte high-entropy secret known only to the holder, and
+is a 48-byte high-entropy secret known only to the holder, and
 `target_pk_hash = SHA384(target_pk) != SHA384(source_pk)`.
 
 - **Confidential staging keys (scheme-independent preparation):** Holders may
@@ -263,10 +266,12 @@ is a 32-byte high-entropy secret known only to the holder, and
   in watch-only `xpub` exports or reused as ordinary receiving addresses.
 - **Candidate signing modes (pending hardware validation before Phase 1
   freeze):**
-    - `0x00` (*baseline candidate*): raw-digest signature directly over 32-byte
-      `m` (for `secp256k1`: Schnorr or strict DER ECDSA with high-S permitted;
-      for `CHIP-2026-06`: Section 2–3 data-signature encoding using FIPS 205
-      pure `slh_verify` empty-context `00 || 00 || m`).
+    - `0x00` (*baseline candidate*): data-message signature over 48-byte `m`
+      matching `CHIP-2026-06` v0.4 `OP_CHECKDATASIG` semantics (for `secp256k1`:
+      Schnorr or strict DER ECDSA with high-S permitted over `SHA-256(m)`; for
+      `CHIP-2026-06`: canonical data-signature encoding over `m`, with
+      `secp256k1` verifying `SHA-256(m)` and FIPS 205 pure `slh_verify`
+      verifying empty-context `00 || 00 || m`).
     - `0x01` (*legacy compatibility candidate*, `secp256k1` only): 65-byte
       recoverable Bitcoin Signed Message signature over
       `MIGRATE_TAG || ":" || lowercase_hex(m)`.
@@ -755,7 +760,7 @@ decoupled tracks:
     - Updated title and ID to *CHIP-2026-12_PQKM: Post-Quantum Key Migration for Bitcoin Cash*, explicitly linking to `CHIP-2026-12_PQR` v1.0 and adding formal Design Requirements (R1–R18), a Liveness & Operational Assumptions subsection, and a Specification & Implementation Status table.
     - **Modular architecture & companion-CHIP boundaries:** Refactored `readme.md` into an architectural overview and specification index separating Phase 1 commitments/recovery, core consensus migration state, and the generalized transaction envelope.
     - **Faster Blocks (`CHIP-2025-03`) tick integration:** Separated raw block height (immutable commitment priority) from 1-second ticks (`COMMIT_MATURITY_TICKS = 60000` and tick-normalized age-sensitive challenge windows).
-    - **SHA-384 commitment & identity digests (2026-12-17):** Upgraded `C`, `source_pk_hash`, and `target_pk_hash` to SHA-384 (50-byte `OP_CRYPTOCOMMIT` outputs, 144-byte logical `migrations_db` records, 56-byte eligibility aggregates) while retaining SHA-256 for signing digest `m`; added mainnet vs. non-mainnet domain tags and tightened `SC-2`, `SC-3`, `SC-6`, `SC-9`, and `sig_mode = 0x02` criteria.
+    - **Uniform SHA-384 commitment & identity digests (2026-12-17 / 2026-12-19):** Upgraded `m`, `C`, `source_pk_hash`, and `target_pk_hash` to SHA-384 and widened `secret` to 48 bytes (50-byte `OP_CRYPTOCOMMIT` outputs, 144-byte logical `migrations_db` records, 56-byte eligibility aggregates), aligning `sig_mode = 0x00` with `CHIP-2026-06` v0.4 `OP_CHECKDATASIG` semantics (`SHA-256(m)` internal to `secp256k1`, pure `00 || 00 || m` for `SLH-DSA`); added mainnet vs. non-mainnet domain tags and tightened `SC-2`, `SC-3`, `SC-6`, `SC-9`, and `sig_mode = 0x02` criteria.
     - **Density-bounded remigration & 56-byte eligibility aggregates:** Replaced `MAX_MIGRATION_HOPS = 8` with a density-bounded per-TX hop budget (`BYTES_PER_MIGRATION_HOP`) over single-hop `migrations_db` edges and exact 56-byte monotonic eligibility aggregates `(terminal_pk_hash, F_max, L_max)` while keeping truly unbounded resolution open for further research.
     - **Indivisible compound identities & `CHIP-2026-06` v0.3 alignment:** Specified atomic migration identity over complete serialized public-key elements, distinguished recognized registry tags from permitted active authorization policies, and aligned `OP_SIGHASH` composability.
     - **Outer transaction envelope & tagged `sig_binding`:** Upgraded the candidate extension to an `outer_version = 5` envelope enclosing `inner_version` (`1` or `2`) for exact `OP_TXVERSION` and BIP-143 preimage compatibility, and added `sig_binding` (`0x00` zero placeholders and `0x01` representation-preserving `SHA256(sig_body)` supplementary authorization).

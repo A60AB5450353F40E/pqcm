@@ -4,7 +4,7 @@
         Parent CHIP: CHIP-2026-12_PQKM (v0.4 WIP)
         PQR Alignment: CHIP-2026-12_PQR Steps 3–5
         Status: Active Research
-        Last Edit Date: 2026-12-17
+        Last Edit Date: 2026-12-19
 
 > **Active Research — neither a Draft nor a Proposed CHIP; do not create real
 > commitments yet:** This document is in an **Active Research** stage, prior to
@@ -276,7 +276,7 @@ A commitment is constructed locally from four components:
      standard `scriptSig` is subject to BCH's `10,000`-byte VM element and
      script size limits (`CHIP-2021-05`), which comfortably accommodate
      `secp256k1` and `CHIP-2026-06` launch hybrids (~8.1 KB total `scriptSig`).
-2. **`secret`** (exact 32 bytes): A high-entropy 32-byte blinding secret known
+2. **`secret`** (exact 48 bytes): A high-entropy 48-byte blinding secret known
    only to the holder. Prevents offline linking of `C` to `source_pk` or
    `target_pk_hash`. For HD wallets, `secret` MUST be derived from a dedicated
    hardened path (`wallet/derivation.md`), never from a non-hardened `xpriv`
@@ -309,12 +309,12 @@ network is Bitcoin Cash mainnet or any non-mainnet test network (`testnet3`,
 Non-mainnet networks share a single testing domain; this specification does not
 provide replay separation between individual non-mainnet networks.
 
-Compute the 32-byte migration message digest `m` and the 48-byte on-chain
+Compute the 48-byte migration message `m` and the 48-byte on-chain
 commitment hash `C` (note that `m` is computed identically for all `sig_mode`
 values):
 
 ```text
-m = SHA256(
+m = SHA384(
       MIGRATE_TAG
    || varbytes(source_pk)
    || secret
@@ -334,32 +334,37 @@ C = SHA384(
 
 ### 3.4 Hash Function Selection and Long-Term Security
 
-PQKM uses SHA-384 for historical commitment digests (`C`) and migration
-identities (`source_pk_hash`, `target_pk_hash`), and SHA-256 for the
-signature-message digest (`m`).
+PQKM uses SHA-384 uniformly for the migration message (`m`), historical
+commitment digests (`C`), and migration identities (`source_pk_hash`,
+`target_pk_hash`), paired with a 48-byte `secret`. SHA-256 appears only inside
+scheme-specific legacy verification (`secp256k1` `SHA-256(m)`, `sig_mode = 0x01`
+Bitcoin Signed Message, and `sig_mode = 0x02` BIP-143 sighash).
 
 - **Eliminating historical bottlenecks:** Advance commitments may be published
   decades before migration becomes necessary. Their original cryptographic
   binding cannot subsequently be strengthened without publishing a new
   commitment and forfeiting the original historical priority. Selecting SHA-384
-  for both `C` and `target_pk_hash` ensures early commitments do not become a
-  256-bit security bottleneck if Bitcoin Cash adopts wider hashes before
-  migration is needed. Migration identities (`source_pk_hash`) use the same
-  48-byte width to allow uniform comparison and successive remigration without
-  hash-width conversion.
+  across `m`, `C`, `source_pk_hash`, and `target_pk_hash`—together with a
+  48-byte `secret`—ensures early commitments do not become a 256-bit security
+  bottleneck if Bitcoin Cash adopts wider hashes or higher-category signature
+  schemes before migration is needed, while allowing uniform comparison and
+  successive remigration without hash-width conversion.
 - **Quantum security margins:** Under idealized generic quantum algorithms,
   SHA-384 provides approximately 192 bits of single-target preimage resistance
-  and 128 bits of collision resistance, leaving ample margin even under
+  and 128 bits of collision resistance, and a 48-byte `secret` matches that
+  192-bit generic quantum search margin, leaving ample headroom even under
   multi-target search across large populations of anonymous historical
-  commitments. These estimates describe generic hash-function security margins
-  and do not constitute an end-to-end security rating for the protocol.
-- **Retention of SHA-256 for `m`:** Retaining a 32-byte `m` preserves direct
-  compatibility with existing `secp256k1` signing interfaces, hardware
-  firmwares, and `CHIP-2026-06` data signatures. Because `C` independently
-  binds `(source_pk, secret, target_pk_hash, sig_payload)` under SHA-384—and
-  wallets generate `secret` locally rather than accepting attacker-chosen
-  blinding secrets—the long-term historical binding of `C` does not rely solely
-  on `m`.
+  commitments. These estimates describe generic primitive security margins and
+  do not constitute an end-to-end security rating for the protocol.
+- **Unified `OP_CHECKDATASIG` scheme boundary:** Treating 48-byte `m` as the
+  canonical message passed into the signature scheme aligns `sig_mode = 0x00`
+  directly with Bitcoin Cash's `OP_CHECKSIG` / `OP_SIGHASH` / `OP_CHECKDATASIG`
+  boundary (`CHIP-2026-06` v0.4). Legacy `secp256k1` applies `SHA-256(m)`
+  internally (preserving 32-byte `secp256k1` signing APIs and fitting in a
+  single 64-byte SHA-256 block), `SLH-DSA-SHA2-128s` consumes `m` directly
+  inside FIPS 205 pure `slh_verify` (`0x00 || 0x00 || m`, still fitting in two
+  64-byte blocks inside `H_msg`), and future Category 3/5 schemes receive a
+  full 384-bit message without an unkeyed 256-bit pre-hash.
 - **Digest width vs. hash-family agility:** Generic quantum search advantages
   motivate widening the SHA-2 digest without requiring replacement of the SHA-2
   family. Only structural cryptanalytic weakness against SHA-2 would warrant
@@ -388,28 +393,31 @@ Unrecognized `sig_mode` values—or pairing `0x01`/`0x02` with a non-`secp256k1`
 | 0x01 | Legacy compatibility candidate | Hardware/software wallets supporting Bitcoin Signed Message | secp256k1 only |
 | 0x02 | Experimental candidate | Immutable TX-only hardware wallets and HSMs | secp256k1 only |
 
-### 4.1 `sig_mode = 0x00` — Raw-Digest Signature (Baseline Candidate)
+### 4.1 `sig_mode = 0x00` — Data-Message Signature (Baseline Candidate)
 
-`sigma` signs the raw 32-byte digest `m` directly with **no additional SHA-256
-pre-hash** and **no trailing sighash-type byte**:
+`sigma` signs the 48-byte canonical message `m` under Bitcoin Cash
+`OP_CHECKDATASIG` semantics (with `LOW_S` relaxed on ECDSA and **no trailing
+sighash-type byte**), where each scheme applies its own internal message
+hashing to `m`:
 
 - **Legacy `secp256k1` (`33B` or `65B`):**
   - `len(sigma) == 0` MUST be rejected.
+  - Compute `d = SHA256(m)`.
   - If `len(sigma) == 64`: parsed and verified as a BCH Schnorr signature over
-    `m`.
+    `d`.
   - Otherwise: parsed and verified as a BIP-66 strict DER ECDSA signature over
-    `m`, with high-S permitted (`LOW_S` not enforced).
+    `d`, with high-S permitted (`LOW_S` not enforced).
   - *Implementer note:* ECDSA signers emitting `0x00` SHOULD verify that the
     resulting DER signature does not happen to have `len(sigma) == 64` (which
     consensus dispatches as Schnorr; a rare encoding collision), retrying with a
     documented deterministic counter or preferring Schnorr.
 - **`CHIP-2026-06` atomic or compound keys:**
-  - Verified using the scheme's canonical data-signature encoding (`CHIP-2026-06`
-    v0.3 Section 2–3) directly over raw 32-byte `m` with no trailing sighash
-    byte.
+  - Verified using the scheme's canonical `OP_CHECKDATASIG` encoding and
+    verification rules (`CHIP-2026-06` v0.4 Sections 2–3) directly over 48-byte
+    `m` with no trailing sighash byte.
   - For the launch `secp256k1 + SLH-DSA-SHA2-128s` compound policy:
-    `sigma = frame(secp_sig) || slh_sig[7856]`, where `secp_sig` verifies `m`
-    (64B Schnorr, or strict DER ECDSA with high-S permitted under
+    `sigma = frame(secp_sig) || slh_sig[7856]`, where `secp_sig` verifies
+    `SHA256(m)` (64B Schnorr, or strict DER ECDSA with high-S permitted under
     `OP_CRYPTOCOMMIT`'s uniform `LOW_S` relaxation) and `slh_sig` verifies
     `0x00 || 0x00 || m` under FIPS 205 pure `slh_verify` (empty context). Both
     legs MUST verify.
@@ -419,15 +427,15 @@ pre-hash** and **no trailing sighash-type byte**:
 Permitted only when `source_pk` is a `STRICTENC` 33-byte or 65-byte
 `secp256k1` key.
 
-1. Format the ASCII payload (86 bytes / `0x56` on mainnet; 91 bytes / `0x5b` on
-   non-mainnet):
+1. Format the ASCII payload (118 bytes / `0x76` on mainnet; 123 bytes / `0x7b`
+   on non-mainnet):
 
    ```text
    msg_text = MIGRATE_TAG || ":" || lowercase_hex(m)
    ```
 
-   where `lowercase_hex(m)` is the 64-byte lowercase hexadecimal encoding
-   (`0-9`, `a-f`) of `m` in raw byte order (`m[0] .. m[31]`).
+   where `lowercase_hex(m)` is the 96-byte lowercase hexadecimal encoding
+   (`0-9`, `a-f`) of `m` in raw byte order (`m[0] .. m[47]`).
 2. Compute the legacy Bitcoin Signed Message digest:
 
    ```text
@@ -472,17 +480,17 @@ at reveal time from `(source_pk, m, target_pk_hash)`:
     the coinbase null outpoint `0xffffffff` and computationally unmineable on
     BCH and BTC under `HASH256` preimage resistance),
     `scriptSig = pushdata(MIGRATE_TAG || m)` — a single direct
-    push-data opcode `(len(MIGRATE_TAG) + 32)` followed by `MIGRATE_TAG || m`
-    (`0x35 || "BCH-CRYPTO-MIGRATE-v1" || m`, 54 bytes / `CompactSize` `0x36` on
-    mainnet; `0x3a || "BCH-TEST-CRYPTO-MIGRATE-v1" || m`, 59 bytes /
-    `CompactSize` `0x3b` on non-mainnet), `nSequence = 0xffffffff`.
+    push-data opcode `(len(MIGRATE_TAG) + 48)` followed by `MIGRATE_TAG || m`
+    (`0x45 || "BCH-CRYPTO-MIGRATE-v1" || m`, 70 bytes / `CompactSize` `0x46` on
+    mainnet; `0x4a || "BCH-TEST-CRYPTO-MIGRATE-v1" || m`, 75 bytes /
+    `CompactSize` `0x4b` on non-mainnet), `nSequence = 0xffffffff`.
   - 1 output: `value = V_in` (`uint64 LE`),
     `scriptPubKey = P2PKH(source_pk)` (`OP_DUP OP_HASH160 0x14 <HASH160(source_pk)> OP_EQUALVERIFY OP_CHECKSIG`).
   - `nLockTime = 0`.
 
   Embedding `m` rather than raw `secret` in `virtual_prev_tx` binds the exact
   serialized `source_pk`, `secret`, `target_pk_hash`, and `MIGRATE_TAG` under
-  SHA-256 across all signing modes while avoiding exposure of raw `secret` to
+  SHA-384 across all signing modes while avoiding exposure of raw `secret` to
   transport layers carrying `virtual_prev_tx` to a hardware signer.
 
 - **`virtual_tx` — Two Experimental Templates (exactly one—or neither—to be
@@ -584,7 +592,7 @@ A valid pre-commitment UTXO MUST satisfy both of the following:
 To prepare in Phase 1 before post-quantum key encodings or `CHIP-2026-06`
 policies finalize:
 
-1. Derive a confidential, single-purpose `staging_secp_pk` and 32-byte `secret`
+1. Derive a confidential, single-purpose `staging_secp_pk` and 48-byte `secret`
    under the dedicated hardened namespace defined in `wallet/derivation.md`
    (coordinating with `m/20561'`).
 2. Compute `target_pk_hash = SHA384(staging_secp_pk)` and anchor the 50-byte
